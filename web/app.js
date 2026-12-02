@@ -94,6 +94,7 @@
   }
 
   const dom = {
+    shell: document.getElementById("workbench-shell") || document.querySelector?.(".workbench-shell"),
     connBadge: document.getElementById("conn-badge"),
     connText: document.getElementById("conn-text"),
     upstreamForm: document.getElementById("upstream-form"),
@@ -106,6 +107,10 @@
     exportBundleBtn: document.getElementById("export-bundle-btn"),
     importBundleLabel: document.getElementById("import-bundle-label"),
     importBundleInput: document.getElementById("import-bundle-input"),
+    openArchiveTabBtn: document.getElementById("open-archive-tab-btn"),
+    archiveCount: document.getElementById("archive-count"),
+    openResearchTabBtn: document.getElementById("open-research-tab-btn"),
+    requestsCount: document.getElementById("requests-count"),
     ingestProposalInput: document.getElementById("ingest-proposal-input"),
     openIngestTabBtn: document.getElementById("open-ingest-tab-btn"),
     ingestCount: document.getElementById("ingest-count"),
@@ -162,23 +167,51 @@
       return;
     }
 
+    const groups = [
+      { title: "Transcrições", items: [], isAux: false },
+      { title: "Análises", items: [], isAux: false },
+      { title: "Espaços", items: [], isAux: false },
+      { title: "Envelopes auxiliares", items: [], isAux: true },
+    ];
     for (const sp of appState.spaces) {
-      const revTag = sp.head_state_id.includes("@")
-        ? sp.head_state_id.split("@").pop()
-        : `r${sp.revisions}`;
-      const btn = el(
-        "button",
-        {
-          type: "button",
-          className: `space-item-btn${sp.space_id === appState.activeSpaceId ? " active" : ""}`,
-          onClick: () => selectSpace(sp.space_id),
-        },
-        [
-          el("span", { className: "space-item-name", textContent: sp.space_id }),
-          el("span", { className: "space-item-rev", textContent: revTag }),
-        ]
-      );
-      dom.spacesList.appendChild(el("li", {}, btn));
+      const id = sp.space_id || "";
+      if (id.startsWith("tr_")) groups[0].items.push(sp);
+      else if (id.startsWith("an_")) groups[1].items.push(sp);
+      else if (id.startsWith("env_")) groups[3].items.push(sp);
+      else groups[2].items.push(sp);
+    }
+
+    const nonEmptyGroups = groups.filter((g) => g.items.length > 0);
+    const showGroupHeaders =
+      nonEmptyGroups.length > 1 ||
+      groups[0].items.length > 0 ||
+      groups[1].items.length > 0 ||
+      groups[3].items.length > 0;
+
+    for (const g of nonEmptyGroups) {
+      if (showGroupHeaders) {
+        dom.spacesList.appendChild(el("li", { className: "space-group-label", textContent: g.title }));
+      }
+      for (const sp of g.items) {
+        const revTag = sp.head_state_id.includes("@")
+          ? sp.head_state_id.split("@").pop()
+          : `r${sp.revisions}`;
+        const btn = el(
+          "button",
+          {
+            type: "button",
+            className: `space-item-btn${g.isAux ? " aux-space" : ""}${
+              sp.space_id === appState.activeSpaceId ? " active" : ""
+            }`,
+            onClick: () => selectSpace(sp.space_id),
+          },
+          [
+            el("span", { className: "space-item-name", textContent: sp.space_id }),
+            el("span", { className: "space-item-rev", textContent: revTag }),
+          ]
+        );
+        dom.spacesList.appendChild(el("li", {}, btn));
+      }
     }
   }
 
@@ -254,7 +287,11 @@
   }
 
   function renderRevisionBar() {
-    if (!appState.activeState || appState.trajectory.length === 0) {
+    const labTab =
+      appState.activeTab === "archive" ||
+      appState.activeTab === "research" ||
+      appState.activeTab === "ingest";
+    if (labTab || !appState.activeState || appState.trajectory.length === 0) {
       dom.revisionBar.hidden = true;
       return;
     }
@@ -285,8 +322,19 @@
     }
   }
 
+  function syncLayoutChrome() {
+    if (dom.shell?.classList) {
+      const wide =
+        appState.activeTab === "archive" ||
+        (appState.activeTab === "research" && !appState.selection);
+      dom.shell.classList.toggle("wide-stage", wide);
+    }
+  }
+
   function renderStage() {
     renderActiveTabButtons();
+    syncLayoutChrome();
+    renderRevisionBar();
 
     if (appState.activeTab === "archive") {
       const analyses =
@@ -358,7 +406,16 @@
         el("div", { className: "empty-stage" }, [
           el("h2", { textContent: "Nenhum espaço carregado" }),
           el("p", {
-            textContent: "Conecte-se a uma instância do RRS-K e escolha um espaço na barra lateral.",
+            textContent: "Conecte-se a uma instância do RRS-K e escolha um espaço na barra lateral ou abra o Acervo.",
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            textContent: "Ir para o Acervo",
+            onClick: () => {
+              appState.activeTab = "archive";
+              refreshArchive();
+            },
           }),
         ])
       );
@@ -1168,6 +1225,9 @@
     try {
       const res = await Api.listTranscripts();
       appState.transcripts = res.transcripts || [];
+      if (dom.archiveCount) {
+        dom.archiveCount.textContent = String(appState.transcripts.length);
+      }
       appState.priorAnalyses =
         res.analyses ||
         (appState.spaces || []).filter((s) => s.space_id && s.space_id.startsWith("an_"));
@@ -1191,6 +1251,9 @@
     try {
       const res = await Api.listRequests();
       appState.requests = res.requests || [];
+      if (dom.requestsCount) {
+        dom.requestsCount.textContent = String(appState.requests.length);
+      }
       if (appState.activeRequestId) {
         const stillThere = appState.requests.some((r) => r.request_id === appState.activeRequestId);
         if (stillThere) {
@@ -1898,6 +1961,20 @@
       }
     });
   });
+
+  if (dom.openArchiveTabBtn) {
+    dom.openArchiveTabBtn.addEventListener("click", () => {
+      appState.activeTab = "archive";
+      refreshArchive();
+    });
+  }
+
+  if (dom.openResearchTabBtn) {
+    dom.openResearchTabBtn.addEventListener("click", () => {
+      appState.activeTab = "research";
+      refreshRequests();
+    });
+  }
 
   if (dom.openIngestTabBtn) {
     dom.openIngestTabBtn.addEventListener("click", () => {

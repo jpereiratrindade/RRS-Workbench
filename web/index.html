@@ -17,7 +17,7 @@
   </head>
   <body>
     <a class="skip" href="#main-stage">Ir para a área principal</a>
-    <div class="workbench-shell">
+    <div id="workbench-shell" class="workbench-shell">
       <aside class="sidebar" aria-label="Navegação e conexão RRS-K">
         <div class="brand">
           <img src="/mark.svg" alt="" width="40" height="40" />
@@ -62,6 +62,19 @@
             </button>
           </div>
           <ul id="spaces-list" class="spaces-list"></ul>
+        </section>
+
+        <section class="panel-block research-nav-block" aria-label="Acervo e investigações">
+          <span class="block-label">LABORATÓRIO</span>
+          <p class="sidebar-hint">Transcrições primárias, pedidos ZIP e bancada investigativa.</p>
+          <div class="bundle-actions">
+            <button id="open-archive-tab-btn" type="button" class="btn btn-secondary btn-sm">
+              Acervo (<span id="archive-count">0</span>)
+            </button>
+            <button id="open-research-tab-btn" type="button" class="btn btn-ghost btn-sm">
+              Pedidos (<span id="requests-count">0</span>)
+            </button>
+          </div>
         </section>
 
         <section class="panel-block ingest-block" aria-label="Recepção de elaborações externas">
