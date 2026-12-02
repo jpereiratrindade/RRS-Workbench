@@ -217,17 +217,31 @@
       type: "checkbox",
       checked: uiState.showCorrespondences,
     });
+    const hasMetaNodes = (state.identities || []).some(
+      (i) => i.metadata?.rrsw_item_type === "open_question" || i.metadata?.rrsw_item_type === "limitation"
+    );
+    const hideMetaToggle = hasMetaNodes
+      ? el("input", {
+          type: "checkbox",
+          checked: Boolean(uiState.hideMetaNodes),
+        })
+      : null;
 
     const zoomOutBtn = el("button", { type: "button", className: "btn btn-ghost btn-xs", textContent: "−" });
     const zoomResetBtn = el("button", { type: "button", className: "btn btn-ghost btn-xs", textContent: "100%" });
     const zoomInBtn = el("button", { type: "button", className: "btn btn-ghost btn-xs", textContent: "+" });
 
+    const toolbarItems = [
+      searchInput,
+      el("label", { className: "toggle-label" }, [labelsToggle, "Rótulos de arestas"]),
+      el("label", { className: "toggle-label" }, [corrToggle, "Correspondências"]),
+    ];
+    if (hideMetaToggle) {
+      toolbarItems.push(el("label", { className: "toggle-label" }, [hideMetaToggle, "Ocultar questões/limitações"]));
+    }
+
     const toolbar = el("div", { className: "view-toolbar" }, [
-      el("div", { className: "toolbar-group" }, [
-        searchInput,
-        el("label", { className: "toggle-label" }, [labelsToggle, "Rótulos de arestas"]),
-        el("label", { className: "toggle-label" }, [corrToggle, "Correspondências"]),
-      ]),
+      el("div", { className: "toolbar-group" }, toolbarItems),
       el("div", { className: "toolbar-group" }, [zoomOutBtn, zoomResetBtn, zoomInBtn]),
     ]);
 
@@ -299,6 +313,35 @@
       return ident ? matchesSearch(ident, query) : id.toLowerCase().includes(query);
     }
 
+    function isHiddenNode(ident) {
+      if (!uiState.hideMetaNodes || !ident?.metadata?.rrsw_item_type) return false;
+      const t = ident.metadata.rrsw_item_type;
+      return t === "open_question" || t === "limitation";
+    }
+
+    function getNodeVisual(ident) {
+      const origin = getPrimaryOrigin(state, ident.id);
+      const roleColors = window.RRSWProjection?.ROLE_COLORS || {};
+      const itemType = ident.metadata?.rrsw_item_type;
+      const epClass = ident.metadata?.epistemic_class;
+      let color = originColors.get(origin) || "#17685d";
+      let radius = 17;
+      if (itemType === "finding") {
+        color = roleColors.finding || "#087f8c";
+        radius = 21;
+      } else if (itemType === "open_question") {
+        color = roleColors.open_question || "#6b4fa1";
+        radius = 13;
+      } else if (itemType === "limitation") {
+        color = roleColors.limitation || "#5d707a";
+        radius = 13;
+      } else if (itemType === "assertion") {
+        color = roleColors[epClass] || roleColors.explicit_report || color;
+        radius = 17;
+      }
+      return { color, radius };
+    }
+
     const edgeRefs = [];
 
     function renderEdges() {
@@ -307,6 +350,9 @@
       edgeRefs.length = 0;
 
       for (const rel of state.relations || []) {
+        const srcIdent = identityById.get(rel.source_id);
+        const tgtIdent = identityById.get(rel.target_id);
+        if ((srcIdent && isHiddenNode(srcIdent)) || (tgtIdent && isHiddenNode(tgtIdent))) continue;
         const p1 = positions.get(rel.source_id);
         const p2 = positions.get(rel.target_id);
         if (!p1 || !p2) continue;
@@ -321,12 +367,14 @@
             !isHighlightedId(rel.source_id, query) &&
             !isHighlightedId(rel.target_id, query));
 
+        const isInferredEdge = rel.kind === "supported_by" || rel.metadata?.relation_origin === "inferred";
         const line = svgEl("line", {
           x1: p1.x,
           y1: p1.y,
           x2: p2.x,
           y2: p2.y,
           class: `edge-line${isSel ? " selected" : ""}${dim ? " dimmed" : ""}`,
+          "stroke-dasharray": isInferredEdge ? "4 4" : undefined,
           "marker-end": "url(#arrow-rel)",
         });
         line.addEventListener("click", (ev) => {
@@ -426,10 +474,10 @@
       const query = uiState.networkSearch.trim().toLowerCase();
       nodeLayer.innerHTML = "";
       for (const ident of state.identities || []) {
+        if (isHiddenNode(ident)) continue;
         const p = positions.get(ident.id);
         if (!p) continue;
-        const origin = getPrimaryOrigin(state, ident.id);
-        const color = originColors.get(origin) || "#1a7dc4";
+        const { color, radius } = getNodeVisual(ident);
         const isSel = selection && selection.type === "identity" && selection.id === ident.id;
         const dim = !isHighlightedId(ident.id, query);
 
@@ -439,7 +487,7 @@
         });
 
         const circle = svgEl("circle", {
-          r: 17,
+          r: radius,
           fill: color,
           class: "node-circle",
         });
@@ -557,15 +605,43 @@
       uiState.showCorrespondences = corrToggle.checked;
       renderEdges();
     });
+    if (hideMetaToggle) {
+      hideMetaToggle.addEventListener("change", () => {
+        uiState.hideMetaNodes = hideMetaToggle.checked;
+        renderEdges();
+        renderNodes();
+      });
+    }
 
     const legend = el("div", { className: "network-legend" });
-    for (const [origin, color] of originColors.entries()) {
-      legend.appendChild(
-        el("span", { className: "legend-item" }, [
-          el("span", { className: "legend-swatch", style: `background:${color}` }),
-          origin,
-        ])
-      );
+    if (hasMetaNodes && window.RRSWProjection?.ROLE_COLORS) {
+      const rc = window.RRSWProjection.ROLE_COLORS;
+      for (const [label, col] of [
+        ["Relato explícito", rc.explicit_report],
+        ["Percepção", rc.narrator_perception],
+        ["Inferência", rc.analytical_inference],
+        ["Hipótese", rc.hypothesis],
+        ["Divergência", rc.divergence],
+        ["Achado", rc.finding],
+        ["Questão", rc.open_question],
+        ["Limitação", rc.limitation],
+      ]) {
+        legend.appendChild(
+          el("span", { className: "legend-item" }, [
+            el("span", { className: "legend-swatch", style: `background:${col}` }),
+            label,
+          ])
+        );
+      }
+    } else {
+      for (const [origin, color] of originColors.entries()) {
+        legend.appendChild(
+          el("span", { className: "legend-item" }, [
+            el("span", { className: "legend-swatch", style: `background:${color}` }),
+            origin,
+          ])
+        );
+      }
     }
     if ((state.correspondences || []).length > 0) {
       legend.appendChild(
@@ -833,8 +909,54 @@
     const { state, uiState, constituentFilterIds, onSelect } = ctx;
     const panel = el("div", { className: "card-panel" });
 
+    const projectedRows = [...(state.descriptors || [])];
+    const ANALYTICAL_META_KEYS = [
+      "rrsw_item_type",
+      "epistemic_class",
+      "assertion_kind",
+      "finding_kind",
+      "content",
+      "temporality",
+      "antecedent_state",
+      "process",
+      "resulting_state",
+      "conditions",
+      "triggers",
+      "mechanisms",
+      "alternative_explanations",
+      "support_summary",
+      "gaps",
+      "question",
+      "rationale",
+      "related_ids",
+      "description",
+      "scope",
+      "notes",
+      "subjects",
+      "objects",
+      "source_record_ids",
+    ];
+    for (const ident of state.identities || []) {
+      const m = ident.metadata;
+      if (!m || typeof m !== "object") continue;
+      for (const key of ANALYTICAL_META_KEYS) {
+        const val = m[key];
+        if (typeof val === "string" && val.trim().length > 0) {
+          projectedRows.push({
+            id: `${ident.id}::${key}`,
+            target_id: ident.id,
+            dimension: key,
+            value: val,
+            status: "metadado",
+            supersedes: null,
+            _isProjectedMeta: true,
+          });
+        }
+      }
+    }
+
     const dimensions = Array.from(
-      new Set((state.descriptors || []).map((d) => d.dimension))
+      new Set(projectedRows.map((d) => d.dimension))
     ).sort();
 
     const dimSelect = el("select", { className: "search-input" }, [
@@ -844,7 +966,7 @@
     dimSelect.value = uiState.descriptorDimension;
 
     const statusSelect = el("select", { className: "search-input" }, [
-      el("option", { value: "active", textContent: "Somente ativos" }),
+      el("option", { value: "active", textContent: "Ativos + metadados" }),
       el("option", { value: "all", textContent: "Todos os status" }),
     ]);
     statusSelect.value = uiState.descriptorStatus;
@@ -870,14 +992,14 @@
 
     function renderRows() {
       const q = uiState.descriptorSearch.trim().toLowerCase();
-      const filtered = (state.descriptors || []).filter((d) => {
+      const filtered = projectedRows.filter((d) => {
         if (constituentFilterIds && !constituentFilterIds.has(d.id) && !constituentFilterIds.has(d.target_id)) {
           return false;
         }
         if (uiState.descriptorDimension && d.dimension !== uiState.descriptorDimension) {
           return false;
         }
-        if (uiState.descriptorStatus === "active" && d.status !== "active") {
+        if (uiState.descriptorStatus === "active" && d.status !== "active" && d.status !== "metadado") {
           return false;
         }
         if (q) {
@@ -1920,7 +2042,13 @@
       onNewRequestFromAnalysis,
       onOpenSpace,
       onSelect,
+      onInspectSelect,
     } = ctx;
+
+    if (activeInvestigation && activeInvestigation.ok && uiState.researchSubtab !== "requests") {
+      renderInvestigativeBenchView(container, ctx);
+      return;
+    }
 
     const queueCard = el("div", { className: "ingest-card" }, [
       el("h4", { textContent: `Solicitações (${(requests || []).length})` }),
@@ -1929,6 +2057,20 @@
         textContent: "Pedidos congelados, pacotes ZIP exportados e retornos versionados rrsw-analysis/0.1.",
       }),
     ]);
+
+    if (activeInvestigation && activeInvestigation.ok) {
+      queueCard.appendChild(
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          textContent: "← Voltar à Bancada Investigativa",
+          onClick: () => {
+            uiState.researchSubtab = "overview";
+            onInspectSelect?.(uiState.investigateSelectedId, true);
+          },
+        })
+      );
+    }
 
     if (!requests || requests.length === 0) {
       queueCard.appendChild(
@@ -2198,197 +2340,6 @@
       }
     }
 
-    // Deterministic Investigation Panel (Stage E)
-    if (activeInvestigation && activeInvestigation.ok) {
-      const inv = activeInvestigation;
-      const invCard = el("div", { className: "ingest-card" }, [
-        el("div", { className: "block-header" }, [
-          el("h3", { textContent: `Investigação constituída: ${inv.space_id}` }),
-          el("div", { className: "toolbar-group" }, [
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm",
-              textContent: "Abrir na Rede",
-              onClick: () => onOpenSpace(inv.space_id),
-            }),
-            el("button", {
-              type: "button",
-              className: "btn btn-secondary btn-sm",
-              textContent: "Nova investigação a partir desta",
-              onClick: () => onNewRequestFromAnalysis(inv),
-            }),
-          ]),
-        ]),
-        el("p", {
-          className: "muted-small",
-          textContent: `Estado: ${inv.state_id} · Constituintes: ${(inv.constituent_states || []).join(", ")} (trajetória computacional distinta da cronologia narrada).`,
-        }),
-      ]);
-
-      const sourceFilterSelect = el("select", { className: "search-input" }, [
-        el("option", { value: "", textContent: "Todas as fontes" }),
-        ...(inv.primary_sources || []).map((ps) =>
-          el("option", { value: ps.record_id, textContent: `${ps.record_id} (${ps.original_filename})` })
-        ),
-      ]);
-      sourceFilterSelect.value = uiState.investigateSourceFilter || "";
-
-      const epiFilterSelect = el("select", { className: "search-input" }, [
-        el("option", { value: "", textContent: "Todas as classificações" }),
-        el("option", { value: "explicit_report", textContent: "Relato explícito" }),
-        el("option", { value: "narrator_perception", textContent: "Percepção do narrador" }),
-        el("option", { value: "analytical_inference", textContent: "Inferência analítica" }),
-        el("option", { value: "hypothesis", textContent: "Hipótese" }),
-        el("option", { value: "divergence", textContent: "Divergência" }),
-      ]);
-      epiFilterSelect.value = uiState.investigateEpiFilter || "";
-
-      invCard.appendChild(
-        el("div", { className: "view-toolbar" }, [
-          el("div", { className: "toolbar-group" }, [sourceFilterSelect, epiFilterSelect]),
-          el("span", {
-            className: "muted-small",
-            textContent: `${(inv.assertions || []).length} afirmações · ${(inv.findings || []).length} achados · ${(inv.convergences || []).length} convergências · ${(inv.divergences || []).length} divergências`,
-          }),
-        ])
-      );
-
-      // Source reader with active highlight
-      const srcViewer = el("div", { className: "ingest-layout" });
-      const activeSrcRecord =
-        uiState.investigateAnchor?.record_id ||
-        (inv.primary_sources || [])[0]?.record_id ||
-        "";
-
-      function renderAnchorReader() {
-        const src = (inv.primary_sources || []).find((s) => s.record_id === activeSrcRecord) ||
-          (inv.primary_sources || [])[0];
-        if (!src) {
-          srcViewer.replaceChildren();
-          return;
-        }
-        const hl =
-          uiState.investigateAnchor && uiState.investigateAnchor.record_id === src.record_id
-            ? uiState.investigateAnchor
-            : null;
-        const bstart = hl ? Number(hl.utf8_byte_start) : null;
-        const bend = hl ? Number(hl.utf8_byte_end_exclusive) : null;
-        srcViewer.replaceChildren(
-          el("div", { className: "source-tabs" }, [
-            el("span", { className: "kv-key", textContent: "Texto primário:" }),
-            ...(inv.primary_sources || []).map((ps) =>
-              el("button", {
-                type: "button",
-                className: `constituent-pill${ps.record_id === src.record_id ? " active" : ""}`,
-                textContent: ps.original_filename || ps.record_id,
-                onClick: () => {
-                  uiState.investigateAnchor = { record_id: ps.record_id };
-                  renderAnchorReader();
-                },
-              })
-            ),
-          ]),
-          renderSourceTextWithHighlight(src.text_utf8 || "", bstart, bend)
-        );
-      }
-
-      const assertionsList = el("ul", { className: "ingest-resource-list" });
-      function renderFilteredAssertions() {
-        const sf = uiState.investigateSourceFilter || "";
-        const ef = uiState.investigateEpiFilter || "";
-        const list = (inv.assertions || []).filter((a) => {
-          if (sf && !(a.source_record_ids || []).includes(sf)) return false;
-          if (ef && a.epistemic_class !== ef) return false;
-          return true;
-        });
-
-        assertionsList.replaceChildren(
-          ...list.map((a) =>
-            el("li", { className: "ingest-res-btn" }, [
-              el("div", { className: "pill-list" }, [
-                el("strong", { className: "mono", textContent: a.local_id || a.id }),
-                el("span", { className: "tag", textContent: a.epistemic_class }),
-                a.temporality ? el("span", { className: "tag tag-shared", textContent: a.temporality }) : null,
-              ]),
-              el("div", { textContent: a.content }),
-              el(
-                "div",
-                { className: "pill-list" },
-                (a.anchors || []).map((anc) =>
-                  el("button", {
-                    type: "button",
-                    className: "anchor-chip",
-                    textContent: `⚓ ${anc.record_id} [${anc.utf8_byte_start}..${anc.utf8_byte_end_exclusive})`,
-                    onClick: () => {
-                      uiState.investigateAnchor = anc;
-                      renderAnchorReader();
-                      onSelect({
-                        type: "proposal-item",
-                        id: a.id,
-                        data: {
-                          kindLabel: "afirmação constituída",
-                          id: a.id,
-                          space_id: inv.space_id,
-                          value: a.content,
-                          provenance: {
-                            ...(a.provenance || {}),
-                            evidence_quote: anc.quote,
-                            utf8_byte_start: Number(anc.utf8_byte_start),
-                            utf8_byte_end_exclusive: Number(anc.utf8_byte_end_exclusive),
-                          },
-                        },
-                      });
-                    },
-                  })
-                )
-              ),
-            ])
-          )
-        );
-      }
-
-      sourceFilterSelect.addEventListener("change", () => {
-        uiState.investigateSourceFilter = sourceFilterSelect.value;
-        renderFilteredAssertions();
-      });
-      epiFilterSelect.addEventListener("change", () => {
-        uiState.investigateEpiFilter = epiFilterSelect.value;
-        renderFilteredAssertions();
-      });
-
-      renderFilteredAssertions();
-      renderAnchorReader();
-
-      invCard.appendChild(assertionsList);
-      if ((inv.findings || []).length > 0) {
-        invCard.appendChild(el("h4", { textContent: `Candidatos a Transformação / Eureka (${inv.findings.length})` }));
-        for (const f of inv.findings) {
-          invCard.appendChild(
-            el("div", { className: "finding-card" }, [
-              el("strong", { textContent: `${f.title} (${f.kind})` }),
-              el("div", {
-                className: "muted-small",
-                textContent: `Antecedente: ${f.antecedent_state || "desconhecido"} → Processo: ${f.process || "desconhecido"} → Resultante: ${f.resulting_state || "desconhecido"}`,
-              }),
-              f.gaps ? el("div", { className: "muted-small", textContent: `Lacunas: ${f.gaps}` }) : null,
-            ])
-          );
-        }
-      }
-      if ((inv.open_questions || []).length > 0) {
-        invCard.appendChild(el("h4", { textContent: `Questões em aberto (${inv.open_questions.length})` }));
-        invCard.appendChild(
-          el(
-            "ul",
-            { className: "inspector-list" },
-            inv.open_questions.map((q) => el("li", {}, q.question))
-          )
-        );
-      }
-      invCard.appendChild(srcViewer);
-      detailCol.appendChild(invCard);
-    }
-
     if (detailCol.children.length === 0) {
       detailCol.appendChild(
         el("div", { className: "ingest-card" }, [
@@ -2403,6 +2354,667 @@
     }
 
     container.replaceChildren(el("div", { className: "ingest-grid" }, [queueCard, detailCol]));
+  }
+
+  function renderInvestigativeBenchView(container, ctx) {
+    const P = window.RRSWProjection;
+    const {
+      activeInvestigation,
+      requests,
+      uiState,
+      onNewRequestFromAnalysis,
+      onOpenSpace,
+      onInspectSelect,
+    } = ctx;
+
+    const model = P.buildInvestigationModel(activeInvestigation);
+    const subtab = uiState.researchSubtab || "overview";
+    const selectedId = uiState.investigateSelectedId || model.findings[0]?.id || model.assertions[0]?.id || "";
+    uiState.investigateSelectedId = selectedId;
+
+    const wrap = el("div");
+
+    const switchSubtab = (nextTab) => {
+      uiState.researchSubtab = nextTab;
+      uiState.investigateQuery = "";
+      onInspectSelect?.(uiState.investigateSelectedId, true);
+    };
+
+    const selectItem = (id) => {
+      const resolved = model.byId.get(id);
+      const canonicalId = resolved?.id || id;
+      uiState.investigateSelectedId = canonicalId;
+      uiState.investigateAnchor = null;
+      wrap.querySelectorAll?.("[data-item-id]")?.forEach?.((node) => {
+        node.classList?.toggle?.("selected", node.dataset.itemId === canonicalId);
+      });
+      onInspectSelect?.(canonicalId, false);
+    };
+
+    // Header
+    wrap.appendChild(
+      el("div", { className: "bench-top" }, [
+        el("div", {}, [
+          el("div", { className: "bench-kicker", textContent: `Laboratório / Investigações / ${model.spaceId}` }),
+          el("h1", { className: "bench-title", textContent: model.title }),
+          el("div", { className: "muted-small", textContent: model.subtitle }),
+        ]),
+        el("div", { className: "toolbar-group" }, [
+          el("span", { className: "bench-pill", textContent: "Análise constituída" }),
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            textContent: "Nova investigação a partir desta",
+            onClick: () => onNewRequestFromAnalysis(activeInvestigation),
+          }),
+        ]),
+      ])
+    );
+
+    // 4 KPI Stats
+    wrap.appendChild(
+      el("div", { className: "bench-stats" }, [
+        el("div", { className: "bench-stat" }, [
+          el("b", { textContent: String(model.assertions.length) }),
+          "Afirmações",
+        ]),
+        el("div", { className: "bench-stat" }, [
+          el("b", { textContent: String(model.findings.length) }),
+          "Achados candidatos",
+        ]),
+        el("div", { className: "bench-stat" }, [
+          el("b", { textContent: String(model.openQuestions.length) }),
+          "Questões abertas",
+        ]),
+        el("div", { className: "bench-stat" }, [
+          el("b", { textContent: String(model.primarySources.length) }),
+          model.primarySources.length === 1 ? "Fonte primária" : "Fontes primárias",
+        ]),
+      ])
+    );
+
+    // Sub-navigation bar
+    const navItems = [
+      ["overview", "Bancada", ""],
+      ["findings", "Achados", String(model.findings.length)],
+      ["assertions", "Afirmações", String(model.assertions.length)],
+      ["relations", "Relações", String(model.analyticalRelations.length)],
+      ["questions", "Questões", String(model.openQuestions.length)],
+      ["limitations", "Limitações", String(model.limitations.length)],
+      ["source", model.primarySources.length === 1 ? "Fonte original" : "Fontes originais", String(model.primarySources.length)],
+      ["technical", "Estrutura técnica", ""],
+      ["requests", "Solicitações", String((requests || []).length)],
+    ];
+
+    wrap.appendChild(
+      el(
+        "div",
+        { className: "bench-subnav" },
+        navItems.map(([id, label, count]) =>
+          el(
+            "button",
+            {
+              type: "button",
+              className: `bench-subnav-btn${subtab === id ? " active" : ""}`,
+              onClick: () => switchSubtab(id),
+            },
+            [
+              label,
+              count ? el("span", { className: "muted-small", style: subtab === id ? "color:#dceeed" : "", textContent: count }) : null,
+            ]
+          )
+        )
+      )
+    );
+
+    const body = el("div");
+    wrap.appendChild(body);
+
+    const makeLinkBtn = (id, text) =>
+      el("button", {
+        type: "button",
+        className: "bench-link",
+        textContent: text,
+        onClick: () => selectItem(id),
+      });
+
+    const makeListRow = (item) =>
+      el(
+        "button",
+        {
+          type: "button",
+          className: `bench-listrow${selectedId === item.id ? " selected" : ""}`,
+          dataset: { itemId: item.id },
+          onClick: () => selectItem(item.id),
+        },
+        [
+          el("div", {
+            className: "bench-meta",
+            textContent: `${item.local_id || item.id} · ${P.kindLabel(item)}`,
+          }),
+          el("div", { textContent: P.itemTitle(item) }),
+        ]
+      );
+
+    const makeFindingCard = (f) => {
+      const supCount = (f.supported_assertion_ids || []).length;
+      return el(
+        "article",
+        {
+          className: `bench-card selectable${selectedId === f.id ? " selected" : ""}`,
+          dataset: { itemId: f.id },
+          tabIndex: 0,
+          onClick: () => selectItem(f.id),
+          onKeydown: (ev) => {
+            if (ev.key === "Enter") selectItem(f.id);
+          },
+        },
+        [
+          el("span", {
+            className: `bench-pill${P.isAmberKind(f) ? " amber" : ""}`,
+            textContent: P.kindLabel(f),
+          }),
+          el("h3", { textContent: f.title }),
+          el("div", { className: "bench-steps" }, [
+            el("div", { className: "bench-step" }, [el("b", { textContent: "Antecedente" }), f.antecedent_state || "—"]),
+            el("div", { className: "bench-arr", textContent: "→" }),
+            el("div", { className: "bench-step" }, [el("b", { textContent: "Processo" }), f.process || "—"]),
+            el("div", { className: "bench-arr", textContent: "→" }),
+            el("div", { className: "bench-step" }, [el("b", { textContent: "Estado resultante" }), f.resulting_state || "—"]),
+          ]),
+          f.support_summary ? el("p", { className: "muted-small", textContent: f.support_summary }) : null,
+          el("div", { className: "bench-finding-foot" }, [
+            el("span", { className: "muted-small", textContent: `${supCount} afirmações de suporte` }),
+            el("span", { className: "bench-link", textContent: "Inspecionar evidências →" }),
+          ]),
+        ]
+      );
+    };
+
+    if (subtab === "overview") {
+      body.appendChild(el("div", { className: "bench-note", textContent: model.epistemicNote }));
+      body.appendChild(el("h2", { textContent: "Achados em elaboração" }));
+      if (model.findings.length === 0) {
+        body.appendChild(
+          el("p", {
+            className: "muted",
+            textContent: "Nenhum achado (transformação/Eureka) foi constituído para esta análise; consulte afirmações e questões abertas.",
+          })
+        );
+      } else {
+        for (const f of model.findings) {
+          body.appendChild(makeFindingCard(f));
+        }
+      }
+
+      if (model.timelineGroups.length > 0) {
+        body.appendChild(el("h2", { textContent: "Temporalidade do relato" }));
+        const tlCard = el("div", { className: "bench-card bench-timeline" });
+        for (const grp of model.timelineGroups) {
+          tlCard.appendChild(el("strong", { textContent: grp.label }));
+          const p = el("p");
+          grp.items.forEach((it, idx) => {
+            if (idx > 0) p.appendChild(document.createTextNode(" · "));
+            p.appendChild(makeLinkBtn(it.id, it.label));
+          });
+          tlCard.appendChild(p);
+        }
+        body.appendChild(tlCard);
+      }
+
+      if (model.openQuestions.length > 0) {
+        body.appendChild(el("h2", { textContent: "Questões para a próxima investigação" }));
+        for (const q of model.openQuestions.slice(0, 5)) {
+          body.appendChild(makeListRow(q));
+        }
+        body.appendChild(
+          el("button", {
+            type: "button",
+            className: "bench-link",
+            textContent: `Ver todas as ${model.openQuestions.length} questões →`,
+            onClick: () => switchSubtab("questions"),
+          })
+        );
+      }
+    } else if (subtab === "findings") {
+      body.appendChild(el("h2", { textContent: "Transformações e candidatos a Eureka" }));
+      if (model.findings.length === 0) {
+        body.appendChild(el("p", { className: "muted", textContent: "Nenhum achado constituído." }));
+      } else {
+        for (const f of model.findings) body.appendChild(makeFindingCard(f));
+      }
+    } else if (subtab === "relations") {
+      body.appendChild(el("h2", { textContent: "Relações analíticas" }));
+      body.appendChild(
+        el("p", { className: "muted-small", textContent: "As setas indicam orientação registrada no conhecimento, não causalidade comprovada." })
+      );
+      if (model.analyticalRelations.length === 0) {
+        body.appendChild(el("p", { className: "muted", textContent: "Nenhuma relação analítica registrada." }));
+      } else {
+        for (const r of model.analyticalRelations) {
+          const srcItem = model.byId.get(r.source_id);
+          const tgtItem = model.byId.get(r.target_id);
+          body.appendChild(
+            el("div", { className: `bench-card${selectedId === r.id ? " selected" : ""}`, dataset: { itemId: r.id } }, [
+              el("div", { className: "bench-rel" }, [
+                el("button", {
+                  type: "button",
+                  className: "bench-listrow",
+                  textContent: P.itemTitle(srcItem) !== "—" ? P.itemTitle(srcItem) : r.source_id,
+                  onClick: () => selectItem(srcItem?.id || r.source_id),
+                }),
+                el("div", { className: "bench-rel-edge" }, [
+                  String(r.kind || "").replaceAll("_", " "),
+                  el("br"),
+                  r.origin === "explicit" ? "────→" : "┄┄┄→",
+                ]),
+                el("button", {
+                  type: "button",
+                  className: "bench-listrow",
+                  textContent: P.itemTitle(tgtItem) !== "—" ? P.itemTitle(tgtItem) : r.target_id,
+                  onClick: () => selectItem(tgtItem?.id || r.target_id),
+                }),
+              ]),
+              el("span", { className: "bench-pill", textContent: P.kindLabel(r) }),
+              r.notes ? el("p", { textContent: r.notes }) : null,
+              makeLinkBtn(r.id, "Inspecionar relação e evidências →"),
+            ])
+          );
+        }
+      }
+      if (model.findings.length > 0) {
+        body.appendChild(el("h2", { textContent: "Relações de suporte aos achados" }));
+        for (const f of model.findings) {
+          const links = el("p");
+          (f.supported_assertion_ids || []).forEach((aid, idx) => {
+            if (idx > 0) links.appendChild(document.createTextNode(" · "));
+            const aObj = model.byId.get(aid);
+            links.appendChild(
+              makeLinkBtn(aObj?.id || aid, `${aObj?.local_id || aid} · ${P.kindLabel(aObj)}`)
+            );
+          });
+          body.appendChild(el("div", { className: "bench-card" }, [el("strong", { textContent: f.title }), links]));
+        }
+      }
+    } else if (subtab === "source") {
+      body.appendChild(el("h2", { textContent: "Materialidade primária" }));
+      const activeRec =
+        uiState.investigateAnchor?.record_id || model.primarySources[0]?.record_id || "";
+      const activeSrc = model.sourceByRecordId.get(activeRec) || model.primarySources[0];
+      if (!activeSrc) {
+        body.appendChild(el("p", { className: "muted", textContent: "Nenhuma fonte primária recuperada." }));
+      } else {
+        const srcCard = el("div", { className: "bench-card" });
+        if (model.primarySources.length > 1) {
+          srcCard.appendChild(
+            el(
+              "div",
+              { className: "source-tabs" },
+              model.primarySources.map((ps) =>
+                el("button", {
+                  type: "button",
+                  className: `constituent-pill${ps.record_id === activeSrc.record_id ? " active" : ""}`,
+                  textContent: ps.original_filename || ps.record_id,
+                  onClick: () => {
+                    uiState.investigateAnchor = { record_id: ps.record_id };
+                    onInspectSelect?.(uiState.investigateSelectedId, true);
+                  },
+                })
+              )
+            )
+          );
+        }
+        srcCard.appendChild(
+          el("div", {
+            className: "bench-meta",
+            textContent: `${activeSrc.original_filename || activeSrc.record_id} · ${activeSrc.record_id} · texto original UTF-8`,
+          })
+        );
+        const hl =
+          uiState.investigateAnchor && uiState.investigateAnchor.record_id === activeSrc.record_id
+            ? uiState.investigateAnchor
+            : null;
+        srcCard.appendChild(P.renderMarkedText(el, activeSrc.text_utf8 || "", hl));
+        const shaDetails = el("details", {}, [
+          el("summary", { textContent: "SHA-256 exato" }),
+          el("div", { className: "mono muted-small", style: "overflow-wrap:anywhere;margin-top:6px", textContent: activeSrc.sha256 || "—" }),
+        ]);
+        srcCard.appendChild(shaDetails);
+        body.appendChild(srcCard);
+      }
+    } else if (subtab === "technical") {
+      body.appendChild(el("h2", { textContent: "Representação estrutural no RRS-K" }));
+      const rc = model.resourceCounts;
+      const techCard = el("div", { className: "bench-card" }, [
+        el("h3", { textContent: `Espaço ${model.stateId || model.spaceId}` }),
+        el("p", {
+          textContent: `${rc.identities} identidades · ${rc.descriptors} descritores (âncoras de evidência verificadas em bytes UTF-8) · ${rc.relations} relações (${rc.analyticalRelations} analíticas + ${rc.supportRelations} de suporte) · ${rc.materialities} materialidades · ${rc.contexts} contexto(s).`,
+        }),
+        el("p", {
+          className: "muted-small",
+          textContent: `Cobertura total de âncoras indexadas: ${model.anchorStats.total} (${model.anchorStats.assertions} nas afirmações + ${model.anchorStats.relations} nas relações analíticas).`,
+        }),
+        el("div", { className: "toolbar-group" }, [
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            textContent: "Abrir na Rede",
+            onClick: () => onOpenSpace(model.spaceId, "network"),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            textContent: "Abrir na Matriz",
+            onClick: () => onOpenSpace(model.spaceId, "matrix"),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-secondary btn-sm",
+            textContent: "Abrir em Descritores",
+            onClick: () => onOpenSpace(model.spaceId, "descriptors"),
+          }),
+          el("button", {
+            type: "button",
+            className: "btn btn-ghost btn-sm",
+            textContent: "Abrir na Trajetória",
+            onClick: () => onOpenSpace(model.spaceId, "trajectory"),
+          }),
+        ]),
+        el("details", {}, [
+          el("summary", { textContent: "Proveniência do envelope e digest do estado" }),
+          el("pre", {
+            className: "pre-box",
+            style: "margin-top:8px",
+            textContent: JSON.stringify(
+              {
+                space_id: model.spaceId,
+                state_id: model.stateId,
+                state_digest: model.stateDigest,
+                constituent_states: model.constituentStates,
+                metadata: model.metadata,
+              },
+              null,
+              2
+            ),
+          }),
+        ]),
+      ]);
+      body.appendChild(techCard);
+    } else {
+      // assertions, questions, limitations
+      const titleMap = {
+        assertions: "Afirmações",
+        questions: "Questões abertas",
+        limitations: "Limitações",
+      };
+      body.appendChild(el("h2", { textContent: titleMap[subtab] || subtab }));
+
+      const searchInput = el("input", {
+        type: "search",
+        placeholder: "Pesquisar no conteúdo…",
+      });
+      searchInput.value = uiState.investigateQuery || "";
+
+      const epiSelect =
+        subtab === "assertions"
+          ? el("select", {}, [
+              el("option", { value: "", textContent: "Todas as classes epistêmicas" }),
+              ...Object.entries(P.EPISTEMIC_CLASSES).map(([k, v]) => el("option", { value: k, textContent: v })),
+            ])
+          : null;
+      if (epiSelect) epiSelect.value = uiState.investigateEpiFilter || "";
+
+      const srcSelect =
+        subtab === "assertions" && model.primarySources.length > 1
+          ? el("select", {}, [
+              el("option", { value: "", textContent: "Todas as fontes" }),
+              ...model.primarySources.map((ps) =>
+                el("option", { value: ps.record_id, textContent: ps.original_filename || ps.record_id })
+              ),
+            ])
+          : null;
+      if (srcSelect) srcSelect.value = uiState.investigateSourceFilter || "";
+
+      const listContainer = el("div");
+      const baseList =
+        subtab === "questions"
+          ? model.openQuestions
+          : subtab === "limitations"
+          ? model.limitations
+          : model.assertions;
+
+      const renderFilteredList = () => {
+        const q = (uiState.investigateQuery || "").trim().toLowerCase();
+        const ef = subtab === "assertions" ? uiState.investigateEpiFilter || "" : "";
+        const sf = subtab === "assertions" ? uiState.investigateSourceFilter || "" : "";
+        const filtered = baseList.filter((item) => {
+          if (ef && item.epistemic_class !== ef) return false;
+          if (sf && !(item.source_record_ids || []).includes(sf)) return false;
+          if (q && !JSON.stringify(item).toLowerCase().includes(q)) return false;
+          return true;
+        });
+        listContainer.replaceChildren(
+          ...(filtered.length > 0
+            ? filtered.map(makeListRow)
+            : [el("p", { className: "muted", textContent: "Nenhum resultado para o filtro atual." })])
+        );
+      };
+
+      searchInput.addEventListener("input", () => {
+        uiState.investigateQuery = searchInput.value;
+        renderFilteredList();
+      });
+      if (epiSelect) {
+        epiSelect.addEventListener("change", () => {
+          uiState.investigateEpiFilter = epiSelect.value;
+          renderFilteredList();
+        });
+      }
+      if (srcSelect) {
+        srcSelect.addEventListener("change", () => {
+          uiState.investigateSourceFilter = srcSelect.value;
+          renderFilteredList();
+        });
+      }
+
+      const tb = el("div", { className: "bench-toolbar" }, [searchInput]);
+      if (epiSelect) tb.appendChild(epiSelect);
+      if (srcSelect) tb.appendChild(srcSelect);
+      body.appendChild(tb);
+      renderFilteredList();
+      body.appendChild(listContainer);
+    }
+
+    wrap.appendChild(
+      el("div", {
+        className: "bench-footer",
+        textContent:
+          "As sínteses, classificações visuais e agrupamentos acima são projeções de trabalho intelectual sobre os recursos constituídos e verificados no RRS-K.",
+      })
+    );
+
+    container.replaceChildren(wrap);
+  }
+
+  function renderInvestigativeInspector(container, ctx) {
+    const P = window.RRSWProjection;
+    const { activeInvestigation, uiState, onInspectSelect } = ctx;
+    if (!activeInvestigation || !activeInvestigation.ok) {
+      container.replaceChildren(el("p", { className: "muted", textContent: "Nenhuma investigação ativa." }));
+      return;
+    }
+
+    const model = P.buildInvestigationModel(activeInvestigation);
+    const selected =
+      model.byId.get(uiState.investigateSelectedId) || model.findings[0] || model.assertions[0];
+    if (!selected) {
+      container.replaceChildren(el("p", { className: "muted", textContent: "Selecione um achado, afirmação ou relação." }));
+      return;
+    }
+    uiState.investigateSelectedId = selected.id;
+
+    const nodes = [
+      el("div", {
+        className: "bench-kicker",
+        textContent: `Inspeção investigativa · ${selected.local_id || selected.id}`,
+      }),
+      el("h2", { style: "margin:8px 0 10px;font-size:17px;color:var(--navy)", textContent: P.itemTitle(selected) }),
+      el("span", {
+        className: `bench-pill${P.isAmberKind(selected) ? " amber" : ""}`,
+        textContent: P.kindLabel(selected),
+      }),
+    ];
+
+    if (selected.support_summary) {
+      nodes.push(el("p", { textContent: selected.support_summary }));
+    }
+
+    const fieldLabels = [
+      ["conditions", "Condicionantes"],
+      ["triggers", "Desencadeadores"],
+      ["mechanisms", "Mecanismos"],
+      ["alternative_explanations", "Explicações alternativas"],
+      ["gaps", "Lacunas"],
+      ["notes", "Observações"],
+      ["temporality", "Temporalidade"],
+      ["rationale", "Justificativa"],
+      ["scope", "Escopo"],
+    ];
+    for (const [k, label] of fieldLabels) {
+      if (selected[k]) {
+        nodes.push(el("h4", { className: "inspect-field-title", textContent: label }));
+        nodes.push(el("p", { style: "margin:2px 0 8px", textContent: selected[k] }));
+      }
+    }
+    if (Array.isArray(selected.subjects) && selected.subjects.length > 0) {
+      nodes.push(el("h4", { className: "inspect-field-title", textContent: "Sujeitos" }));
+      nodes.push(el("p", { style: "margin:2px 0 8px", textContent: selected.subjects.join(", ") }));
+    }
+    if (Array.isArray(selected.objects) && selected.objects.length > 0) {
+      nodes.push(el("h4", { className: "inspect-field-title", textContent: "Objetos" }));
+      nodes.push(el("p", { style: "margin:2px 0 8px", textContent: selected.objects.join(", ") }));
+    }
+
+    const makeNavBtn = (targetId, label) =>
+      el("button", {
+        type: "button",
+        className: "bench-link",
+        textContent: label,
+        onClick: () => {
+          uiState.investigateAnchor = null;
+          onInspectSelect?.(targetId, true);
+        },
+      });
+
+    if (Array.isArray(selected.supported_assertion_ids) && selected.supported_assertion_ids.length > 0) {
+      nodes.push(el("h4", { className: "inspect-field-title", textContent: "Afirmações de suporte" }));
+      for (const sid of selected.supported_assertion_ids) {
+        const aObj = model.byId.get(sid);
+        nodes.push(
+          el("div", { style: "margin:4px 0 8px" }, [
+            makeNavBtn(aObj?.id || sid, P.itemTitle(aObj) !== "—" ? P.itemTitle(aObj) : sid),
+            el("div", { className: "bench-meta", textContent: `${aObj?.local_id || sid} · ${P.kindLabel(aObj)}` }),
+          ])
+        );
+      }
+    }
+
+    if (Array.isArray(selected.related_ids) && selected.related_ids.length > 0) {
+      nodes.push(el("h4", { className: "inspect-field-title", textContent: "Recursos relacionados" }));
+      for (const rid of selected.related_ids) {
+        const rObj = model.byId.get(rid);
+        nodes.push(
+          el("div", { style: "margin:3px 0" }, [
+            makeNavBtn(rObj?.id || rid, `${rObj?.local_id || rid} · ${P.itemTitle(rObj)}`),
+          ])
+        );
+      }
+    }
+
+    if (selected.source_id && selected.target_id) {
+      const sObj = model.byId.get(selected.source_id);
+      const tObj = model.byId.get(selected.target_id);
+      nodes.push(el("h4", { className: "inspect-field-title", textContent: "Extremos da relação" }));
+      nodes.push(
+        el("div", {}, [
+          makeNavBtn(sObj?.id || selected.source_id, P.itemTitle(sObj) !== "—" ? P.itemTitle(sObj) : selected.source_id),
+          el("div", { className: "bench-meta", textContent: `→ ${selected.kind}` }),
+          makeNavBtn(tObj?.id || selected.target_id, P.itemTitle(tObj) !== "—" ? P.itemTitle(tObj) : selected.target_id),
+        ])
+      );
+    }
+
+    const sourceInspectBox = el("div", { id: "source-inspect" });
+    const renderSourceLocate = (anchor) => {
+      uiState.investigateAnchor = anchor;
+      const src = model.sourceByRecordId.get(anchor.record_id) || model.primarySources[0];
+      if (!src) return;
+      const markedNode = P.renderMarkedText(el, src.text_utf8 || "", anchor);
+      sourceInspectBox.replaceChildren(
+        el("div", { className: "bench-hr" }),
+        el("h4", {
+          className: "inspect-field-title",
+          textContent: `Transcrição integral · trecho localizado (${src.original_filename || src.record_id})`,
+        }),
+        markedNode
+      );
+      const hitEl = markedNode.querySelector?.("mark") || sourceInspectBox.querySelector?.("mark");
+      hitEl?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+    };
+
+    const makeQuoteBox = (anc) =>
+      el("div", { className: "bench-quote" }, [
+        `“${anc.quote}”`,
+        el("div", {}, [
+          el("button", {
+            type: "button",
+            className: "bench-link anchor-chip",
+            textContent: `⚓ Localizar na transcrição →`,
+            onClick: () => renderSourceLocate(anc),
+          }),
+        ]),
+      ]);
+
+    const isFinding = selected._itemType === "finding" || Array.isArray(selected.supported_assertion_ids);
+    nodes.push(
+      el("h4", {
+        className: "inspect-field-title",
+        textContent: isFinding ? "Evidências por afirmação de suporte" : "Evidências",
+      })
+    );
+
+    if (isFinding && (selected.supported_assertion_ids || []).length > 0) {
+      for (const sid of selected.supported_assertion_ids) {
+        const aObj = model.byId.get(sid);
+        if (!aObj) continue;
+        nodes.push(
+          el("div", {
+            className: "bench-meta",
+            textContent: `${aObj.local_id || aObj.id} · ${P.kindLabel(aObj)}`,
+          })
+        );
+        for (const anc of aObj.anchors || []) {
+          nodes.push(makeQuoteBox(anc));
+        }
+      }
+    } else if ((selected.anchors || []).length > 0) {
+      for (const anc of selected.anchors) {
+        nodes.push(makeQuoteBox(anc));
+      }
+    } else {
+      nodes.push(
+        el("p", {
+          className: "muted-small",
+          textContent: "Sem citação direta neste recurso; consultar afirmações vinculadas quando disponíveis.",
+        })
+      );
+    }
+
+    if (uiState.investigateAnchor && uiState.investigateAnchor.quote) {
+      renderSourceLocate(uiState.investigateAnchor);
+    }
+    nodes.push(sourceInspectBox);
+    container.replaceChildren(...nodes);
   }
 
   window.RRSWViews = {
@@ -2420,5 +3032,6 @@
     renderIngestView,
     renderArchiveView,
     renderResearchView,
+    renderInvestigativeInspector,
   };
 })();

@@ -47,6 +47,10 @@
       investigateSourceFilter: "",
       investigateEpiFilter: "",
       investigateAnchor: null,
+      hideMetaNodes: false,
+      researchSubtab: "overview",
+      investigateSelectedId: null,
+      investigateQuery: "",
     },
   };
 
@@ -324,10 +328,15 @@
 
   function syncLayoutChrome() {
     if (dom.shell?.classList) {
+      const isBancada =
+        appState.activeTab === "research" &&
+        Boolean(appState.activeInvestigation?.ok) &&
+        appState.uiState.researchSubtab !== "requests";
       const wide =
         appState.activeTab === "archive" ||
-        (appState.activeTab === "research" && !appState.selection);
+        (appState.activeTab === "research" && !isBancada && !appState.selection);
       dom.shell.classList.toggle("wide-stage", wide);
+      dom.shell.classList.toggle("bancada-mode", isBancada);
     }
   }
 
@@ -374,11 +383,16 @@
           handleIncorporateRequestResponse(requestId, responseId, payload),
         onLoadInvestigation: (spaceId) => loadInvestigation(spaceId, false),
         onNewRequestFromAnalysis: (inv) => handleNewRequestFromAnalysis(inv),
-        onOpenSpace: (spaceId) => {
-          appState.activeTab = "network";
+        onOpenSpace: (spaceId, targetTab = "network") => {
+          appState.activeTab = targetTab;
           selectSpace(spaceId);
         },
         onSelect: (sel) => selectResource(sel),
+        onInspectSelect: (itemId, rerenderStage = false) => {
+          if (itemId) appState.uiState.investigateSelectedId = itemId;
+          if (rerenderStage) renderStage();
+          renderInspector();
+        },
       });
       return;
     }
@@ -541,6 +555,25 @@
   }
 
   function renderInspector() {
+    if (
+      appState.activeTab === "research" &&
+      appState.activeInvestigation?.ok &&
+      appState.uiState.researchSubtab !== "requests" &&
+      typeof Views.renderInvestigativeInspector === "function"
+    ) {
+      dom.clearSelectionBtn.hidden = true;
+      Views.renderInvestigativeInspector(dom.inspectorBody, {
+        activeInvestigation: appState.activeInvestigation,
+        uiState: appState.uiState,
+        onInspectSelect: (itemId, rerenderStage = false) => {
+          if (itemId) appState.uiState.investigateSelectedId = itemId;
+          if (rerenderStage) renderStage();
+          renderInspector();
+        },
+      });
+      return;
+    }
+
     const st = appState.activeState;
     const sel = appState.selection;
     dom.clearSelectionBtn.hidden = !sel;
@@ -1438,6 +1471,7 @@
         });
         dom.modal.close();
         appState.uiState.archiveRegisteredBy = requestedBy;
+        appState.uiState.researchSubtab = "requests";
         appState.activeTab = "research";
         await refreshRequests();
         if (res.request?.request_id) {
@@ -1610,10 +1644,14 @@
       if (seq !== guards.researchSeq) return;
       appState.activeInvestigation = inv;
       appState.uiState.investigateAnchor = null;
+      appState.uiState.researchSubtab = "overview";
+      appState.uiState.investigateSelectedId =
+        inv?.findings?.[0]?.id || inv?.assertions?.[0]?.id || null;
       if (switchTab) {
         appState.activeTab = "research";
       }
       renderStage();
+      renderInspector();
     } catch (err) {
       if (isAbortError(err) || seq !== guards.researchSeq) return;
       showNotice(`Erro ao investigar ${spaceId}: ${err.message}`, true);
@@ -1977,9 +2015,22 @@
       } else if (appState.activeTab === "archive") {
         refreshArchive();
       } else if (appState.activeTab === "research") {
-        refreshRequests();
+        const anSpace = (appState.spaces || []).find((s) => s.space_id && s.space_id.startsWith("an_"));
+        const hasPendingReview = (appState.requests || []).some((r) => r.status === "ready_for_review");
+        if (!appState.activeInvestigation && anSpace && !hasPendingReview) {
+          appState.uiState.researchSubtab = "overview";
+          loadInvestigation(anSpace.space_id, false);
+          refreshRequests();
+        } else {
+          if (appState.activeInvestigation) {
+            appState.uiState.researchSubtab = "overview";
+          }
+          refreshRequests();
+          renderInspector();
+        }
       } else {
         renderStage();
+        renderInspector();
       }
     });
   });
@@ -1994,7 +2045,9 @@
   if (dom.openResearchTabBtn) {
     dom.openResearchTabBtn.addEventListener("click", () => {
       appState.activeTab = "research";
+      appState.uiState.researchSubtab = "requests";
       refreshRequests();
+      renderInspector();
     });
   }
 

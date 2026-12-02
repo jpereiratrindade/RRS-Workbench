@@ -9,6 +9,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(__dirname, "../web");
 
 const apiSrc = fs.readFileSync(path.join(webDir, "api.js"), "utf8");
+const projectionSrc = fs.readFileSync(path.join(webDir, "projection.js"), "utf8");
 const viewsSrc = fs.readFileSync(path.join(webDir, "views.js"), "utf8");
 const appSrc = fs.readFileSync(path.join(webDir, "app.js"), "utf8");
 
@@ -318,6 +319,7 @@ function createFakeEnv(fetchImpl) {
   });
 
   vm.runInContext(apiSrc, context);
+  vm.runInContext(projectionSrc, context);
   vm.runInContext(viewsSrc, context);
   vm.runInContext(appSrc, context);
 
@@ -1142,15 +1144,41 @@ test("research tab handles validation errors, authorization, investigation ancho
     authorization_note: "",
     confirm: true,
   });
-  assert.match(byId.get("main-stage").textContent, /Investigação constituída: an_deadbeef01/);
+  assert.match(byId.get("main-stage").textContent, /an_deadbeef01/);
+  assert.match(byId.get("main-stage").textContent, /Análise constituída/);
+  assert.match(byId.get("inspector-body").textContent, /Inspeção investigativa/);
 
-  // Click evidence anchor chip -> highlights exact quote in <mark>
-  const anchorBtn = byId.get("main-stage").querySelectorAll(".anchor-chip").find((b) => b.textContent.includes("⚓"));
+  // Navigate to Afirmações sub-tab, filter/inspect assertion, and locate UTF-8 evidence quote in inspector
+  const assertionsTabBtn = byId
+    .get("main-stage")
+    .querySelectorAll(".bench-subnav-btn")
+    .find((b) => b.textContent.includes("Afirmações"));
+  assert.ok(assertionsTabBtn);
+  assertionsTabBtn.click();
+
+  const rowBtn = byId.get("main-stage").querySelectorAll(".bench-listrow")[0];
+  assert.ok(rowBtn);
+  rowBtn.click();
+
+  // Click "⚓ Localizar na transcrição →" in inspector -> highlights exact quote in <mark>
+  const anchorBtn = byId
+    .get("inspector-body")
+    .querySelectorAll(".anchor-chip")
+    .find((b) => b.textContent.includes("⚓"));
   assert.ok(anchorBtn);
   anchorBtn.click();
-  const marks = byId.get("main-stage").querySelectorAll("mark");
+  const marks = byId.get("inspector-body").querySelectorAll("mark");
   assert.equal(marks.length, 1);
   assert.equal(marks[0].textContent, quote);
+
+  // Also test Estrutura técnica sub-tab & Recursos
+  const techBtn = byId
+    .get("main-stage")
+    .querySelectorAll(".bench-subnav-btn")
+    .find((b) => b.textContent.includes("Estrutura técnica"));
+  assert.ok(techBtn);
+  techBtn.click();
+  assert.match(byId.get("main-stage").textContent, /Representação estrutural no RRS-K/);
 
   // Click "Nova investigação a partir desta" -> opens modal pre-selecting an_deadbeef01
   const newBtn = byId

@@ -997,6 +997,15 @@ def main() -> int:
             assert len(inv_heavy["limitations"]) == 9, len(inv_heavy["limitations"])
             assert len(inv_heavy["relations"]) == 9 + 6, len(inv_heavy["relations"])
             assert all(f["antecedent_state"] and f["gaps"] for f in inv_heavy["findings"]), inv_heavy["findings"]
+            rc_h = inv_heavy.get("resource_counts", {})
+            assert rc_h["analytical_relations"] == 9 and rc_h["support_relations"] == 6, rc_h
+            assert rc_h["total_anchors"] == rc_h["assertion_anchors"] + rc_h["relation_anchors"], rc_h
+            assert rc_h["assertion_anchors"] > 0 and rc_h["relation_anchors"] == 9, rc_h
+            assert inv_heavy["assertions"][0]["notes"].startswith("Nota metodológica"), inv_heavy["assertions"][0]
+            assert len(inv_heavy["assertions"][0]["subjects"]) == 1, inv_heavy["assertions"][0]
+            an_rels_h = [r for r in inv_heavy["relations"] if r["kind"] != "supported_by"]
+            assert len(an_rels_h) == 9 and an_rels_h[0]["notes"].startswith("Relação sintética"), an_rels_h[0]
+            assert len(inv_heavy["open_questions"][0]["related_ids"]) == 1, inv_heavy["open_questions"][0]
 
             st_vh_live, verify_heavy = http_json(f"{base_res}/api/v0.1/verify")
             assert st_vh_live == 200 and verify_heavy["ok"] is True, verify_heavy

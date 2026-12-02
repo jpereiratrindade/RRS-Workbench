@@ -20,6 +20,8 @@ O **RRS-Workbench (RRS-W)** adota uma arquitetura híbrida que preserva a identi
 
 ## 2. Distinção de Responsabilidades (`RRS-K` vs `RRS-W`)
 
+> *O kernel representa a constituição do conhecimento. O Workbench deve representar o conhecimento constituído de maneira adequada ao trabalho intelectual.*
+
 | RRS-K (Kernel)               | RRS-W (Workbench)              |
 | ---------------------------- | ------------------------------ |
 | Mecanismos fundamentais      | Estratégias de utilização      |
@@ -27,7 +29,9 @@ O **RRS-Workbench (RRS-W)** adota uma arquitetura híbrida que preserva a identi
 | Constituição de espaços      | Exploração dos espaços         |
 | Integridade estrutural       | Investigação do conhecimento   |
 | Independência semântica      | Contextualização               |
-| Representação persistente    | Perspectivas de visualização   |
+| Representação persistente    | Perspectivas e projeções investigativas |
+
+- **Camada de Projeção Investigativa (`web/projection.js`):** camada intermediária exclusivamente de leitura que projeta os recursos constituídos no `RRS-K` (via `/workbench/investigate/{space_id}`) para a **Bancada Investigativa** (achados em sequência *Antecedente → Processo → Estado resultante*, afirmações classificadas em português, relações explícitas vs inferidas, questões abertas, limitações e inspeção lateral com localização imediata no texto integral), sem exigir novas constituições no kernel a cada mudança visual. As perspectivas estruturais (`Rede`, `Matriz`, `Descritores`, `Trajetória`, `Comparar`) permanecem preservadas lado a lado.
 
 ## 3. Contrato REST Consumido (`rrsk/0.1`)
 

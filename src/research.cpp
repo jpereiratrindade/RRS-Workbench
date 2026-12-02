@@ -1601,6 +1601,7 @@ json::Value compile_analysis_to_rrsk_ops(
             if (mat_ids.empty()) mat_ids.push_back(mat_resp_id);
 
             json::Object rm;
+            rm.emplace("local_id", raw_id);
             rm.emplace("relation_origin", origin);
             if (const auto notes = r.get_string("notes"); notes && !notes->empty()) {
                 rm.emplace("notes", std::string(*notes));
@@ -1647,6 +1648,7 @@ json::Value compile_analysis_to_rrsk_ops(
             qm.emplace("label", std::format("[questão] {}", short_label(qtxt, 48)));
             set_meta_if_nonempty(qm, "question", qtxt);
             set_meta_if_nonempty(qm, "rationale", rat);
+            set_meta_csv(qm, "related_ids", q.find("related_ids"));
 
             json::Object qp;
             qp.emplace("space_id", an_space);
@@ -3077,6 +3079,38 @@ http::HttpResponse ResearchStore::investigate_space(
         return {};
     };
 
+    auto split_csv_arr = [&](std::string_view csv) -> json::Array {
+        json::Array arr;
+        std::size_t pos = 0;
+        while (pos < csv.size()) {
+            const auto comma = csv.find(',', pos);
+            const auto item = trim_ws((comma == std::string_view::npos) ? csv.substr(pos) : csv.substr(pos, comma - pos));
+            if (!item.empty()) arr.emplace_back(std::string(item));
+            if (comma == std::string_view::npos) break;
+            pos = comma + 1;
+        }
+        return arr;
+    };
+
+    const std::string space_prefix = std::format("{}_", space_id);
+    auto infer_local_id = [&](const std::string& full_id, const json::Value* meta_obj) -> std::string {
+        if (meta_obj) {
+            const auto lid = meta_obj->get_string("local_id").value_or("");
+            if (!lid.empty()) return std::string(lid);
+        }
+        if (full_id.starts_with(space_prefix)) {
+            return full_id.substr(space_prefix.size());
+        }
+        return full_id;
+    };
+
+    std::size_t assertion_anchor_count = 0;
+    std::size_t finding_anchor_count = 0;
+    std::size_t question_anchor_count = 0;
+    std::size_t relation_anchor_count = 0;
+    std::size_t analytical_rel_count = 0;
+    std::size_t support_rel_count = 0;
+
     json::Array assertions;
     json::Array findings;
     json::Array open_questions;
@@ -3092,20 +3126,25 @@ http::HttpResponse ResearchStore::investigate_space(
 
             if (item_type == "assertion") {
                 auto [anchors, rec_ids] = extract_anchors(iid);
+                assertion_anchor_count += anchors.size();
                 const std::string ep_cls = get_field(iid, imeta, "epistemic_class");
                 const std::string content = get_field(iid, imeta, "content");
                 const std::string temp = get_field(iid, imeta, "temporality");
+                const std::string notes = get_field(iid, imeta, "notes");
                 const std::string kind = imeta ? std::string(imeta->get_string("assertion_kind").value_or("")) : "";
                 json::Array rids_arr;
                 for (const auto& r : rec_ids) rids_arr.emplace_back(r);
 
                 json::Object ao;
                 ao.emplace("id", iid);
-                ao.emplace("local_id", imeta ? std::string(imeta->get_string("local_id").value_or(iid)) : iid);
+                ao.emplace("local_id", infer_local_id(iid, imeta));
                 ao.emplace("kind", kind);
                 ao.emplace("epistemic_class", ep_cls);
                 ao.emplace("content", content);
                 ao.emplace("temporality", temp);
+                ao.emplace("notes", notes);
+                ao.emplace("subjects", json::Value{split_csv_arr(get_field(iid, imeta, "subjects"))});
+                ao.emplace("objects", json::Value{split_csv_arr(get_field(iid, imeta, "objects"))});
                 ao.emplace("source_record_ids", json::Value{std::move(rids_arr)});
                 ao.emplace("anchors", json::Value{std::move(anchors)});
                 if (const auto* prov = id.find("provenance")) ao.emplace("provenance", *prov);
@@ -3119,9 +3158,10 @@ http::HttpResponse ResearchStore::investigate_space(
                 assertions.push_back(json::Value{std::move(ao)});
             } else if (item_type == "finding") {
                 auto [anchors, rec_ids] = extract_anchors(iid);
+                finding_anchor_count += anchors.size();
                 json::Object fo;
                 fo.emplace("id", iid);
-                fo.emplace("local_id", imeta ? std::string(imeta->get_string("local_id").value_or(iid)) : iid);
+                fo.emplace("local_id", infer_local_id(iid, imeta));
                 fo.emplace("title", get_field(iid, imeta, "label"));
                 fo.emplace("kind", get_field(iid, imeta, "finding_kind"));
                 fo.emplace("antecedent_state", get_field(iid, imeta, "antecedent_state"));
@@ -3149,15 +3189,19 @@ http::HttpResponse ResearchStore::investigate_space(
                 findings.push_back(json::Value{std::move(fo)});
             } else if (item_type == "open_question") {
                 auto [anchors, _] = extract_anchors(iid);
+                question_anchor_count += anchors.size();
                 json::Object qo;
                 qo.emplace("id", iid);
+                qo.emplace("local_id", infer_local_id(iid, imeta));
                 qo.emplace("question", get_field(iid, imeta, "question"));
                 qo.emplace("rationale", get_field(iid, imeta, "rationale"));
+                qo.emplace("related_ids", json::Value{split_csv_arr(get_field(iid, imeta, "related_ids"))});
                 qo.emplace("anchors", json::Value{std::move(anchors)});
                 open_questions.push_back(json::Value{std::move(qo)});
             } else if (item_type == "limitation") {
                 json::Object lo;
                 lo.emplace("id", iid);
+                lo.emplace("local_id", infer_local_id(iid, imeta));
                 lo.emplace("description", get_field(iid, imeta, "description"));
                 lo.emplace("scope", get_field(iid, imeta, "scope"));
                 limitations.push_back(json::Value{std::move(lo)});
@@ -3169,18 +3213,45 @@ http::HttpResponse ResearchStore::investigate_space(
     if (const auto* rels = st.find("relations"); rels && rels->as_array()) {
         for (const auto& r : *rels->as_array()) {
             const std::string rid = std::string(r.get_string("id").value_or(""));
+            const std::string rkind = std::string(r.get_string("kind").value_or(""));
+            if (rkind == "supported_by") ++support_rel_count;
+            else ++analytical_rel_count;
+
             auto [anchors, _] = extract_anchors(rid);
+            relation_anchor_count += anchors.size();
             const auto* rm = r.find("metadata");
             json::Object ro;
             ro.emplace("id", rid);
-            ro.emplace("kind", std::string(r.get_string("kind").value_or("")));
+            ro.emplace("local_id", infer_local_id(rid, rm));
+            ro.emplace("kind", rkind);
             ro.emplace("source_id", std::string(r.get_string("source_id").value_or("")));
             ro.emplace("target_id", std::string(r.get_string("target_id").value_or("")));
             ro.emplace("origin", rm ? std::string(rm->get_string("relation_origin").value_or("inferred")) : "inferred");
+            ro.emplace("notes", rm ? std::string(rm->get_string("notes").value_or("")) : "");
             ro.emplace("anchors", json::Value{std::move(anchors)});
             relations.push_back(json::Value{std::move(ro)});
         }
     }
+
+    auto arr_count = [&](std::string_view key) -> std::int64_t {
+        const auto* v = st.find(key);
+        return (v && v->as_array()) ? static_cast<std::int64_t>(v->as_array()->size()) : 0;
+    };
+    json::Object rcounts;
+    rcounts.emplace("identities", arr_count("identities"));
+    rcounts.emplace("descriptors", arr_count("descriptors"));
+    rcounts.emplace("relations", arr_count("relations"));
+    rcounts.emplace("analytical_relations", static_cast<std::int64_t>(analytical_rel_count));
+    rcounts.emplace("support_relations", static_cast<std::int64_t>(support_rel_count));
+    rcounts.emplace("materialities", arr_count("materialities"));
+    rcounts.emplace("contexts", arr_count("contexts"));
+    rcounts.emplace("assertion_anchors", static_cast<std::int64_t>(assertion_anchor_count));
+    rcounts.emplace("relation_anchors", static_cast<std::int64_t>(relation_anchor_count));
+    rcounts.emplace("finding_anchors", static_cast<std::int64_t>(finding_anchor_count));
+    rcounts.emplace("question_anchors", static_cast<std::int64_t>(question_anchor_count));
+    rcounts.emplace("total_anchors",
+                    static_cast<std::int64_t>(assertion_anchor_count + relation_anchor_count +
+                                              finding_anchor_count + question_anchor_count));
 
     json::Object out;
     out.emplace("ok", true);
@@ -3189,6 +3260,7 @@ http::HttpResponse ResearchStore::investigate_space(
     out.emplace("state_digest", std::string(st.get_string("state_digest").value_or("")));
     if (const auto* sm = st.find("metadata")) out.emplace("metadata", *sm);
     if (const auto* cs = st.find("constituent_states")) out.emplace("constituent_states", *cs);
+    out.emplace("resource_counts", json::Value{std::move(rcounts)});
     out.emplace("primary_sources", json::Value{std::move(primary_sources)});
     out.emplace("assertions", json::Value{std::move(assertions)});
     out.emplace("findings", json::Value{std::move(findings)});
