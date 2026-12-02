@@ -1,0 +1,22 @@
+[Unit]
+Description=RRS-Workbench — Interface visual e proxy local para o RRS-K
+After=network.target rrsk.service
+Wants=rrsk.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/rrsw \
+  --host 127.0.0.1 \
+  --port 8090 \
+  --upstream http://127.0.0.1:8099 \
+  --web-dir /usr/local/share/rrsw/web
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
