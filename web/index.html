@@ -10,101 +10,132 @@
     />
     <title>RRS-Workbench · Bancada de Representação</title>
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css" />
-    <script src="/api.js" defer></script>
-    <script src="/projection.js" defer></script>
-    <script src="/views.js" defer></script>
-    <script src="/app.js" defer></script>
+    <link rel="stylesheet" href="/style.css?v=2" />
+    <script src="/api.js?v=2" defer></script>
+    <script src="/projection.js?v=2" defer></script>
+    <script src="/views.js?v=2" defer></script>
+    <script src="/app.js?v=2" defer></script>
   </head>
   <body>
     <a class="skip" href="#main-stage">Ir para a área principal</a>
     <div id="workbench-shell" class="workbench-shell">
       <aside class="sidebar" aria-label="Navegação e conexão RRS-K">
-        <div class="brand">
-          <img src="/mark.svg" alt="" width="40" height="40" />
-          <div>
-            <small>AMBIENTE EXPERIMENTAL</small>
-            <strong>RRS-Workbench</strong>
+        <div class="brand-head">
+          <div class="brand">
+            <img src="/mark.svg" alt="" width="34" height="34" />
+            <div>
+              <small>AMBIENTE EXPERIMENTAL</small>
+              <strong>RRS-Workbench</strong>
+            </div>
           </div>
-        </div>
-
-        <section class="panel-block connection-block" aria-label="Conexão com RRS-K">
-          <div class="block-header">
-            <span class="block-label">INSTÂNCIA RRS-K</span>
+          <div class="brand-status-row">
+            <span class="sidebar-sub">Projeção investigativa</span>
             <span id="conn-badge" class="status-pill status-pending">
               <span id="conn-dot" class="dot"></span>
               <span id="conn-text">Conectando…</span>
             </span>
           </div>
-          <form id="upstream-form" class="upstream-form">
-            <label class="sr-only" for="upstream-input">URL do RRS-K</label>
-            <input
-              id="upstream-input"
-              type="url"
-              placeholder="http://127.0.0.1:8080"
-              spellcheck="false"
-              autocomplete="off"
-            />
-            <button type="submit" class="btn btn-sm">Conectar</button>
-          </form>
-          <div class="meta-row">
-            <span id="adapter-mode" class="chip">modo: read-only</span>
-            <button id="verify-btn" type="button" class="btn btn-ghost btn-sm">
-              Verificar store
-            </button>
-          </div>
+        </div>
+
+        <div class="sidebar-hr"></div>
+
+        <section id="bench-nav-section" class="sidebar-nav-section" aria-label="Investigação ativa" hidden>
+          <div id="bench-nav-kicker" class="block-label">INVESTIGAÇÃO</div>
+          <nav id="bench-sidebar-nav" class="bench-side-nav" aria-label="Navegação da investigação"></nav>
         </section>
 
-        <section class="panel-block spaces-block" aria-label="Espaços disponíveis">
-          <div class="block-header">
-            <span class="block-label">ESPAÇOS</span>
-            <button id="refresh-btn" type="button" class="btn-icon" title="Atualizar lista de espaços">
-              ↻
+        <section class="sidebar-nav-section" aria-label="Acervo e investigações">
+          <div class="block-label">LABORATÓRIO</div>
+          <nav class="bench-side-nav">
+            <button id="open-archive-tab-btn" type="button" class="bench-side-btn">
+              <span>Acervo primário</span>
+              <span id="archive-count" class="side-count">0</span>
             </button>
-          </div>
-          <ul id="spaces-list" class="spaces-list"></ul>
+            <button id="open-research-tab-btn" type="button" class="bench-side-btn">
+              <span>Solicitações</span>
+              <span id="requests-count" class="side-count">0</span>
+            </button>
+            <button id="open-ingest-tab-btn" type="button" class="bench-side-btn">
+              <span>Propostas</span>
+              <span id="ingest-count" class="side-count">0</span>
+            </button>
+          </nav>
         </section>
 
-        <section class="panel-block research-nav-block" aria-label="Acervo e investigações">
-          <span class="block-label">LABORATÓRIO</span>
-          <p class="sidebar-hint">Transcrições primárias, pedidos ZIP e bancada investigativa.</p>
-          <div class="bundle-actions">
-            <button id="open-archive-tab-btn" type="button" class="btn btn-secondary btn-sm">
-              Acervo (<span id="archive-count">0</span>)
-            </button>
-            <button id="open-research-tab-btn" type="button" class="btn btn-ghost btn-sm">
-              Pedidos (<span id="requests-count">0</span>)
-            </button>
-          </div>
+        <section id="structural-nav-section" class="sidebar-nav-section" aria-label="Perspectivas estruturais">
+          <div class="block-label">ESTRUTURA RRS-K</div>
+          <nav class="bench-side-nav">
+            <button type="button" class="bench-side-btn struct-tab-btn" data-struct-tab="network"><span>Rede</span></button>
+            <button type="button" class="bench-side-btn struct-tab-btn" data-struct-tab="matrix"><span>Matriz</span></button>
+            <button type="button" class="bench-side-btn struct-tab-btn" data-struct-tab="descriptors"><span>Descritores</span></button>
+            <button type="button" class="bench-side-btn struct-tab-btn" data-struct-tab="trajectory"><span>Trajetória</span></button>
+            <button type="button" class="bench-side-btn struct-tab-btn" data-struct-tab="compare"><span>Comparar</span></button>
+          </nav>
         </section>
 
-        <section class="panel-block ingest-block" aria-label="Recepção de elaborações externas">
-          <span class="block-label">PROPOSTAS (INGESTÃO)</span>
-          <p class="sidebar-hint">Elaborações externas (<code>rrsk/0.1</code>) pendentes de autorização.</p>
-          <div class="bundle-actions">
-            <label id="ingest-proposal-label" class="btn btn-secondary btn-sm file-btn">
-              Receber proposta…
-              <input id="ingest-proposal-input" type="file" accept=".json,application/json" hidden />
-            </label>
-            <button id="open-ingest-tab-btn" type="button" class="btn btn-ghost btn-sm">
-              Fila (<span id="ingest-count">0</span>)
-            </button>
-          </div>
-        </section>
+        <details class="sidebar-details">
+          <summary>Espaços do RRS-K</summary>
+          <section class="panel-block spaces-block" aria-label="Espaços disponíveis">
+            <div class="block-header">
+              <span class="block-label">ESPAÇOS</span>
+              <button id="refresh-btn" type="button" class="btn-icon" title="Atualizar lista de espaços">
+                ↻
+              </button>
+            </div>
+            <ul id="spaces-list" class="spaces-list"></ul>
+          </section>
+        </details>
 
-        <section class="panel-block portability-block" aria-label="Portabilidade SpaceBundle">
-          <span class="block-label">SPACEBUNDLE</span>
-          <p class="sidebar-hint">Espaços anteriormente constituídos.</p>
-          <div class="bundle-actions">
-            <button id="export-bundle-btn" type="button" class="btn btn-secondary btn-sm" disabled>
-              Exportar espaço
-            </button>
-            <label id="import-bundle-label" class="btn btn-ghost btn-sm file-btn">
-              Importar…
-              <input id="import-bundle-input" type="file" accept=".json,application/json" hidden />
-            </label>
-          </div>
-        </section>
+        <details class="sidebar-details">
+          <summary>Conexão &amp; Portabilidade</summary>
+          <section class="panel-block connection-block" aria-label="Conexão com RRS-K">
+            <div class="block-header">
+              <span class="block-label">INSTÂNCIA RRS-K</span>
+            </div>
+            <form id="upstream-form" class="upstream-form">
+              <label class="sr-only" for="upstream-input">URL do RRS-K</label>
+              <input
+                id="upstream-input"
+                type="url"
+                placeholder="http://127.0.0.1:8080"
+                spellcheck="false"
+                autocomplete="off"
+              />
+              <button type="submit" class="btn btn-sm">Conectar</button>
+            </form>
+            <div class="meta-row">
+              <span id="adapter-mode" class="chip">modo: read-only</span>
+              <button id="verify-btn" type="button" class="btn btn-ghost btn-sm">
+                Verificar store
+              </button>
+            </div>
+          </section>
+
+          <section class="panel-block ingest-block" aria-label="Recepção de elaborações externas">
+            <span class="block-label">PROPOSTAS (INGESTÃO)</span>
+            <p class="sidebar-hint">Elaborações externas (<code>rrsk/0.1</code>) pendentes de autorização.</p>
+            <div class="bundle-actions">
+              <label id="ingest-proposal-label" class="btn btn-secondary btn-sm file-btn">
+                Receber proposta…
+                <input id="ingest-proposal-input" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </section>
+
+          <section class="panel-block portability-block" aria-label="Portabilidade SpaceBundle">
+            <span class="block-label">SPACEBUNDLE</span>
+            <p class="sidebar-hint">Espaços anteriormente constituídos.</p>
+            <div class="bundle-actions">
+              <button id="export-bundle-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+                Exportar espaço
+              </button>
+              <label id="import-bundle-label" class="btn btn-ghost btn-sm file-btn">
+                Importar…
+                <input id="import-bundle-input" type="file" accept=".json,application/json" hidden />
+              </label>
+            </div>
+          </section>
+        </details>
 
         <footer class="sidebar-footer">
           <p class="principle-quote">

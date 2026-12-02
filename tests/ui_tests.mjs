@@ -13,7 +13,7 @@ const projectionSrc = fs.readFileSync(path.join(webDir, "projection.js"), "utf8"
 const viewsSrc = fs.readFileSync(path.join(webDir, "views.js"), "utf8");
 const appSrc = fs.readFileSync(path.join(webDir, "app.js"), "utf8");
 
-function createFakeEnv(fetchImpl) {
+function createFakeEnv(fetchImpl, opts = {}) {
   const byId = new Map();
 
   class FakeClassList {
@@ -269,6 +269,18 @@ function createFakeEnv(fetchImpl) {
     b.className = "tab-btn";
     b.dataset.tab = tab;
     root.appendChild(b);
+  }
+  if (opts.withBenchSidebar) {
+    makeEl("div", "workbench-shell", { className: "workbench-shell" });
+    makeEl("section", "bench-nav-section");
+    makeEl("div", "bench-nav-kicker");
+    makeEl("nav", "bench-sidebar-nav");
+    for (const stTab of ["network", "matrix", "descriptors", "trajectory", "compare"]) {
+      const sb = doc.createElement("button");
+      sb.className = "bench-side-btn struct-tab-btn";
+      sb.dataset.structTab = stTab;
+      root.appendChild(sb);
+    }
   }
   makeEl("main", "main-stage");
   makeEl("section", "revision-bar");
@@ -1189,4 +1201,109 @@ test("research tab handles validation errors, authorization, investigation ancho
   newBtn.click();
   assert.equal(byId.get("modal").open, true);
   assert.match(byId.get("modal-body").textContent, /an_deadbeef01/);
+});
+
+test("auto-opens Bancada Investigativa on boot when analysis space exists and supports sidebar navigation", async () => {
+  const trState = makeSpaceState("tr_tr-001", "tr_tr-001@r1", [{ id: "m_1", status: "active" }]);
+  const anState = makeSpaceState("an_test01", "an_test01@r10", [
+    { id: "r_test_a1", status: "active", metadata: { rrsw_item_type: "assertion", epistemic_class: "explicit_report", local_id: "a1", label: "Transição produtiva" } },
+  ]);
+  const invPayload = {
+    ok: true,
+    space_id: "an_test01",
+    state_id: "an_test01@r10",
+    constituent_states: ["tr_tr-001@r1"],
+    metadata: {
+      objective: "Realizar uma análise exploratória profunda sobre transformações socioecológicas no relato.",
+      elaborator_name: "ChatGPT",
+      elaborator_model: "GPT-6.2",
+    },
+    primary_sources: [
+      { record_id: "tr-001", original_filename: "relato.txt", sha256: "a".repeat(64), text_utf8: "Relato de transição produtiva." },
+    ],
+    assertions: [
+      {
+        id: "r_test_a1",
+        local_id: "a1",
+        kind: "process",
+        epistemic_class: "explicit_report",
+        content: "Transição produtiva em curso",
+        source_record_ids: ["tr-001"],
+        anchors: [{ descriptor_id: "d1", record_id: "tr-001", quote: "transição produtiva", occurrence: "1" }],
+      },
+    ],
+    findings: [
+      {
+        id: "r_test_f1",
+        local_id: "f1",
+        kind: "transformation",
+        title: "Reorientação produtiva",
+        antecedent_state: "Soja",
+        process: "Transição",
+        resulting_state: "Leite",
+        supported_assertion_ids: ["r_test_a1"],
+      },
+    ],
+    open_questions: [{ id: "r_test_q1", local_id: "q1", question: "Qual a cronologia?" }],
+    limitations: [{ id: "r_test_l1", local_id: "l1", description: "Fonte única.", scope: "Cobertura" }],
+    relations: [],
+  };
+
+  const fetchImpl = async (url) => {
+    if (url === "/workbench/info") {
+      return jsonResp(200, { ok: true, version: "0.1.0", mode: "read+ingest", allow_ingest: true, ingest_ready: true, upstream_url: "http://127.0.0.1:8099" });
+    }
+    if (url === "/api/health") return jsonResp(200, { contract: "rrsk/0.1", ok: true });
+    if (url === "/api/v0.1/spaces") {
+      return jsonResp(200, {
+        ok: true,
+        result: {
+          spaces: [
+            { space_id: "tr_tr-001", head_state_id: "tr_tr-001@r1", revisions: 2 },
+            { space_id: "an_test01", head_state_id: "an_test01@r10", revisions: 11 },
+          ],
+        },
+      });
+    }
+    if (url === "/api/v0.1/spaces/tr_tr-001") return jsonResp(200, trState);
+    if (url === "/api/v0.1/spaces/an_test01") return jsonResp(200, anState);
+    if (url === "/api/v0.1/spaces/an_test01/trajectory") return jsonResp(200, { ok: true, result: { trajectory: [] } });
+    if (url === "/workbench/investigate/an_test01") return jsonResp(200, invPayload);
+    if (url === "/workbench/ingest/proposals") return jsonResp(200, { ok: true, proposals: [] });
+    if (url === "/workbench/transcripts") return jsonResp(200, { ok: true, transcripts: [], analyses: [] });
+    if (url === "/workbench/requests") return jsonResp(200, { ok: true, requests: [] });
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const { doc, byId } = createFakeEnv(fetchImpl, { withBenchSidebar: true });
+  await flushMicrotasks();
+
+  // Auto-selected an_test01 and opened Bancada Investigativa with concise title
+  assert.equal(byId.get("workbench-shell").classList.contains("bancada-mode"), true);
+  assert.equal(byId.get("bench-nav-section").hidden, false);
+  assert.match(byId.get("main-stage").textContent, /Transformações socioecológicas/);
+  assert.doesNotMatch(byId.get("main-stage").textContent, /^Realizar uma análise/);
+
+  // Sidebar navigation renders 8 investigation links without duplicate inline .bench-subnav
+  const sideBtns = byId.get("bench-sidebar-nav").querySelectorAll(".bench-subnav-btn");
+  assert.equal(sideBtns.length, 8);
+  assert.equal(byId.get("main-stage").querySelectorAll(".bench-subnav").length, 0);
+
+  // Switch to Rede via structural sidebar link -> leaves bancada-mode but keeps bench-nav-section visible
+  const netBtn = doc.querySelectorAll(".bench-side-btn").find((b) => b.dataset.structTab === "network");
+  assert.ok(netBtn);
+  netBtn.click();
+  assert.equal(byId.get("workbench-shell").classList.contains("bancada-mode"), false);
+  assert.equal(byId.get("bench-nav-section").hidden, false);
+  assert.match(byId.get("main-stage").textContent, /a1/);
+
+  // Click "Afirmações" directly in #bench-sidebar-nav -> returns immediately to Bancada assertions
+  const assertSideBtn = byId
+    .get("bench-sidebar-nav")
+    .querySelectorAll(".bench-subnav-btn")
+    .find((b) => b.textContent.includes("Afirmações"));
+  assert.ok(assertSideBtn);
+  assertSideBtn.click();
+  assert.equal(byId.get("workbench-shell").classList.contains("bancada-mode"), true);
+  assert.match(byId.get("main-stage").textContent, /Transição produtiva em curso/);
 });

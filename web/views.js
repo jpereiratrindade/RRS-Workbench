@@ -130,16 +130,16 @@
     const links = [];
     for (const r of state.relations || []) {
       if (pos.has(r.source_id) && pos.has(r.target_id)) {
-        links.push({ a: r.source_id, b: r.target_id, ideal: 150 });
+        links.push({ a: r.source_id, b: r.target_id, ideal: 185 });
       }
     }
     for (const c of state.correspondences || []) {
       if (pos.has(c.left_resource_id) && pos.has(c.right_resource_id)) {
-        links.push({ a: c.left_resource_id, b: c.right_resource_id, ideal: 170 });
+        links.push({ a: c.left_resource_id, b: c.right_resource_id, ideal: 205 });
       }
     }
 
-    const iterations = n <= 60 ? 90 : n <= 180 ? 35 : 0;
+    const iterations = n <= 60 ? 110 : n <= 180 ? 45 : 0;
     for (let step = 0; step < iterations; step += 1) {
       for (let i = 0; i < n; i += 1) {
         for (let j = i + 1; j < n; j += 1) {
@@ -153,7 +153,7 @@
             dy = 0.5;
             dist = Math.hypot(dx, dy);
           }
-          const rep = 4200 / (dist * dist);
+          const rep = 9500 / (dist * dist);
           const fx = (dx / dist) * rep;
           const fy = (dy / dist) * rep;
           p1.vx -= fx;
@@ -169,7 +169,7 @@
         const dx = p2.x - p1.x;
         const dy = p2.y - p1.y;
         const dist = Math.max(1, Math.hypot(dx, dy));
-        const force = (dist - link.ideal) * 0.04;
+        const force = (dist - link.ideal) * 0.045;
         const fx = (dx / dist) * force;
         const fy = (dy / dist) * force;
         p1.vx += fx;
@@ -180,10 +180,10 @@
 
       for (const ident of identities) {
         const p = pos.get(ident.id);
-        p.vx += (cx - p.x) * 0.014;
-        p.vy += (cy - p.y) * 0.014;
-        p.x = Math.max(70, Math.min(width - 70, p.x + p.vx * 0.55));
-        p.y = Math.max(55, Math.min(height - 55, p.y + p.vy * 0.55));
+        p.vx += (cx - p.x) * 0.012;
+        p.vy += (cy - p.y) * 0.012;
+        p.x = Math.max(85, Math.min(width - 85, p.x + p.vx * 0.55));
+        p.y = Math.max(65, Math.min(height - 65, p.y + p.vy * 0.55));
         p.vx *= 0.6;
         p.vy *= 0.6;
       }
@@ -246,8 +246,8 @@
     ]);
 
     const svgWrap = el("div", { className: "svg-wrap" });
-    const width = 920;
-    const height = 560;
+    const width = 1120;
+    const height = 680;
     const svg = svgEl("svg", {
       class: "network-svg",
       viewBox: `0 0 ${width} ${height}`,
@@ -492,18 +492,21 @@
           class: "node-circle",
         });
         const idText = svgEl("text", {
-          y: 30,
+          y: radius + 13,
           "text-anchor": "middle",
           class: "node-id",
         });
-        idText.textContent = ident.id;
+        const isSemanticNode = Boolean(ident.metadata?.rrsw_item_type);
+        idText.textContent = isSemanticNode && ident.metadata?.local_id ? ident.metadata.local_id : ident.id;
 
         const capText = svgEl("text", {
-          y: 43,
+          y: radius + 26,
           "text-anchor": "middle",
           class: "node-caption",
         });
-        capText.textContent = truncate(labelCache.get(ident.id) || ident.id, 28);
+        const rawCaption = labelCache.get(ident.id) || ident.id;
+        const cleanCaption = isSemanticNode ? rawCaption.replace(/^\[[^\]]+\]\s*/, "") : rawCaption;
+        capText.textContent = truncate(cleanCaption, 26);
 
         g.appendChild(circle);
         g.appendChild(idText);
@@ -2356,12 +2359,59 @@
     container.replaceChildren(el("div", { className: "ingest-grid" }, [queueCard, detailCol]));
   }
 
+  function renderBenchSidebarNav(container, kickerEl, ctx) {
+    const P = window.RRSWProjection;
+    const { activeInvestigation, activeTab, uiState, onSelectSubtab } = ctx || {};
+    if (!container) return;
+    if (!activeInvestigation || !activeInvestigation.ok) {
+      container.replaceChildren();
+      return;
+    }
+    const model = P.buildInvestigationModel(activeInvestigation);
+    if (kickerEl) {
+      kickerEl.textContent = `INVESTIGAÇÃO · ${model.spaceId}`;
+    }
+    const isBenchActive =
+      activeTab === "research" && uiState?.researchSubtab !== "requests";
+    const activeSubtab = uiState?.researchSubtab || "overview";
+
+    const navItems = [
+      ["overview", "Bancada", ""],
+      ["findings", "Achados", String(model.findings.length)],
+      ["assertions", "Afirmações", String(model.assertions.length)],
+      ["relations", "Relações", String(model.analyticalRelations.length)],
+      ["questions", "Questões", String(model.openQuestions.length)],
+      ["limitations", "Limitações", String(model.limitations.length)],
+      ["source", model.primarySources.length === 1 ? "Fonte original" : "Fontes originais", String(model.primarySources.length)],
+      ["technical", "Estrutura técnica", ""],
+    ];
+
+    container.replaceChildren(
+      ...navItems.map(([id, label, count]) =>
+        el(
+          "button",
+          {
+            type: "button",
+            className: `bench-side-btn bench-subnav-btn${isBenchActive && activeSubtab === id ? " active" : ""}`,
+            onClick: () => onSelectSubtab?.(id),
+          },
+          [
+            el("span", { textContent: label }),
+            count ? el("span", { className: "side-count", textContent: count }) : null,
+          ]
+        )
+      )
+    );
+  }
+
   function renderInvestigativeBenchView(container, ctx) {
     const P = window.RRSWProjection;
     const {
       activeInvestigation,
       requests,
       uiState,
+      sidebarNavContainer,
+      sidebarNavKicker,
       onNewRequestFromAnalysis,
       onOpenSpace,
       onInspectSelect,
@@ -2399,11 +2449,11 @@
           el("h1", { className: "bench-title", textContent: model.title }),
           el("div", { className: "muted-small", textContent: model.subtitle }),
         ]),
-        el("div", { className: "toolbar-group" }, [
+        el("div", { className: "bench-top-actions" }, [
           el("span", { className: "bench-pill", textContent: "Análise constituída" }),
           el("button", {
             type: "button",
-            className: "btn btn-secondary btn-sm",
+            className: "bench-secondary-btn",
             textContent: "Nova investigação a partir desta",
             onClick: () => onNewRequestFromAnalysis(activeInvestigation),
           }),
@@ -2433,39 +2483,48 @@
       ])
     );
 
-    // Sub-navigation bar
-    const navItems = [
-      ["overview", "Bancada", ""],
-      ["findings", "Achados", String(model.findings.length)],
-      ["assertions", "Afirmações", String(model.assertions.length)],
-      ["relations", "Relações", String(model.analyticalRelations.length)],
-      ["questions", "Questões", String(model.openQuestions.length)],
-      ["limitations", "Limitações", String(model.limitations.length)],
-      ["source", model.primarySources.length === 1 ? "Fonte original" : "Fontes originais", String(model.primarySources.length)],
-      ["technical", "Estrutura técnica", ""],
-      ["requests", "Solicitações", String((requests || []).length)],
-    ];
+    if (sidebarNavContainer) {
+      renderBenchSidebarNav(sidebarNavContainer, sidebarNavKicker, {
+        activeInvestigation,
+        activeTab: "research",
+        uiState,
+        onSelectSubtab: switchSubtab,
+      });
+    } else {
+      // Fallback sub-navigation bar when rendered standalone (e.g., headless tests without sidebar nav)
+      const navItems = [
+        ["overview", "Bancada", ""],
+        ["findings", "Achados", String(model.findings.length)],
+        ["assertions", "Afirmações", String(model.assertions.length)],
+        ["relations", "Relações", String(model.analyticalRelations.length)],
+        ["questions", "Questões", String(model.openQuestions.length)],
+        ["limitations", "Limitações", String(model.limitations.length)],
+        ["source", model.primarySources.length === 1 ? "Fonte original" : "Fontes originais", String(model.primarySources.length)],
+        ["technical", "Estrutura técnica", ""],
+        ["requests", "Solicitações", String((requests || []).length)],
+      ];
 
-    wrap.appendChild(
-      el(
-        "div",
-        { className: "bench-subnav" },
-        navItems.map(([id, label, count]) =>
-          el(
-            "button",
-            {
-              type: "button",
-              className: `bench-subnav-btn${subtab === id ? " active" : ""}`,
-              onClick: () => switchSubtab(id),
-            },
-            [
-              label,
-              count ? el("span", { className: "muted-small", style: subtab === id ? "color:#dceeed" : "", textContent: count }) : null,
-            ]
+      wrap.appendChild(
+        el(
+          "div",
+          { className: "bench-subnav" },
+          navItems.map(([id, label, count]) =>
+            el(
+              "button",
+              {
+                type: "button",
+                className: `bench-subnav-btn${subtab === id ? " active" : ""}`,
+                onClick: () => switchSubtab(id),
+              },
+              [
+                label,
+                count ? el("span", { className: "muted-small", style: subtab === id ? "color:#dceeed" : "", textContent: count }) : null,
+              ]
+            )
           )
         )
-      )
-    );
+      );
+    }
 
     const body = el("div");
     wrap.appendChild(body);
@@ -2683,10 +2742,16 @@
         body.appendChild(srcCard);
       }
     } else if (subtab === "technical") {
-      body.appendChild(el("h2", { textContent: "Representação estrutural no RRS-K" }));
+      body.appendChild(el("h2", { className: "bench-h2", textContent: "Representação estrutural no RRS-K" }));
       const rc = model.resourceCounts;
       const techCard = el("div", { className: "bench-card" }, [
         el("h3", { textContent: `Espaço ${model.stateId || model.spaceId}` }),
+        model.metadata?.objective
+          ? el("p", {
+              className: "muted-small",
+              textContent: `Objetivo registrado da solicitação: ${model.metadata.objective}`,
+            })
+          : null,
         el("p", {
           textContent: `${rc.identities} identidades · ${rc.descriptors} descritores (âncoras de evidência verificadas em bytes UTF-8) · ${rc.relations} relações (${rc.analyticalRelations} analíticas + ${rc.supportRelations} de suporte) · ${rc.materialities} materialidades · ${rc.contexts} contexto(s).`,
         }),
@@ -3032,6 +3097,7 @@
     renderIngestView,
     renderArchiveView,
     renderResearchView,
+    renderBenchSidebarNav,
     renderInvestigativeInspector,
   };
 })();

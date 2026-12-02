@@ -64,6 +64,7 @@
     ingestSeq: 0,
     archiveSeq: 0,
     researchSeq: 0,
+    investigateSeq: 0,
     refreshCtrl: null,
     spaceCtrl: null,
     stateCtrl: null,
@@ -73,6 +74,7 @@
     ingestCtrl: null,
     archiveCtrl: null,
     researchCtrl: null,
+    investigateCtrl: null,
   };
 
   function nextSignal(ctrlKey) {
@@ -118,6 +120,10 @@
     ingestProposalInput: document.getElementById("ingest-proposal-input"),
     openIngestTabBtn: document.getElementById("open-ingest-tab-btn"),
     ingestCount: document.getElementById("ingest-count"),
+    benchNavSection: document.getElementById("bench-nav-section"),
+    benchNavKicker: document.getElementById("bench-nav-kicker"),
+    benchSidebarNav: document.getElementById("bench-sidebar-nav"),
+    structNavBtns: Array.from(document.querySelectorAll(".struct-tab-btn")),
     activeSpaceLabel: document.getElementById("active-space-label"),
     activeStateBadge: document.getElementById("active-state-badge"),
     historicalBadge: document.getElementById("historical-badge"),
@@ -324,14 +330,50 @@
     for (const btn of dom.tabBtns) {
       btn.classList.toggle("active", btn.dataset.tab === appState.activeTab);
     }
+    for (const btn of dom.structNavBtns || []) {
+      btn.classList.toggle("active", btn.dataset.structTab === appState.activeTab);
+    }
+    if (dom.openArchiveTabBtn) {
+      dom.openArchiveTabBtn.classList.toggle("active", appState.activeTab === "archive");
+    }
+    if (dom.openResearchTabBtn) {
+      dom.openResearchTabBtn.classList.toggle(
+        "active",
+        appState.activeTab === "research" &&
+          (!appState.activeInvestigation?.ok || appState.uiState.researchSubtab === "requests")
+      );
+    }
+    if (dom.openIngestTabBtn) {
+      dom.openIngestTabBtn.classList.toggle("active", appState.activeTab === "ingest");
+    }
   }
 
   function syncLayoutChrome() {
+    const hasBench = Boolean(appState.activeInvestigation?.ok);
+    const isBancada =
+      appState.activeTab === "research" &&
+      hasBench &&
+      appState.uiState.researchSubtab !== "requests";
+
+    if (dom.benchNavSection) {
+      dom.benchNavSection.hidden = !hasBench;
+    }
+    if (dom.benchSidebarNav && typeof Views.renderBenchSidebarNav === "function") {
+      Views.renderBenchSidebarNav(dom.benchSidebarNav, dom.benchNavKicker, {
+        activeInvestigation: appState.activeInvestigation,
+        activeTab: appState.activeTab,
+        uiState: appState.uiState,
+        onSelectSubtab: (subtabId) => {
+          appState.activeTab = "research";
+          appState.uiState.researchSubtab = subtabId;
+          appState.uiState.investigateQuery = "";
+          renderStage();
+          renderInspector();
+        },
+      });
+    }
+
     if (dom.shell?.classList) {
-      const isBancada =
-        appState.activeTab === "research" &&
-        Boolean(appState.activeInvestigation?.ok) &&
-        appState.uiState.researchSubtab !== "requests";
       const wide =
         appState.activeTab === "archive" ||
         (appState.activeTab === "research" && !isBancada && !appState.selection);
@@ -372,6 +414,8 @@
         activeRequestDetail: appState.activeRequestDetail,
         activeInvestigation: appState.activeInvestigation,
         uiState: appState.uiState,
+        sidebarNavContainer: dom.benchSidebarNav,
+        sidebarNavKicker: dom.benchNavKicker,
         onSelectRequest: (requestId) => loadRequestDetail(requestId, false),
         onExportRequestZip: (requestId) => handleExportRequestZip(requestId),
         onCancelRequest: (requestId) => handleCancelRequest(requestId),
@@ -381,11 +425,11 @@
           handleRejectRequestResponse(requestId, responseId),
         onIncorporateResponse: (requestId, responseId, payload) =>
           handleIncorporateRequestResponse(requestId, responseId, payload),
-        onLoadInvestigation: (spaceId) => loadInvestigation(spaceId, false),
+        onLoadInvestigation: (spaceId) => loadInvestigation(spaceId, true),
         onNewRequestFromAnalysis: (inv) => handleNewRequestFromAnalysis(inv),
         onOpenSpace: (spaceId, targetTab = "network") => {
           appState.activeTab = targetTab;
-          selectSpace(spaceId);
+          selectSpace(spaceId, { stayStructural: true });
         },
         onSelect: (sel) => selectResource(sel),
         onInspectSelect: (itemId, rerenderStage = false) => {
@@ -1157,7 +1201,7 @@
     }
   }
 
-  async function selectSpace(spaceId) {
+  async function selectSpace(spaceId, opts = {}) {
     const epoch = guards.upstreamEpoch;
     const seq = ++guards.spaceSeq;
     guards.stateSeq += 1;
@@ -1175,6 +1219,11 @@
     appState.uiState.descriptorDimension = "";
     renderSpacesList();
 
+    const shouldOpenBench = Boolean(spaceId && spaceId.startsWith("an_") && !opts.stayStructural);
+    if (shouldOpenBench) {
+      loadInvestigation(spaceId, true);
+    }
+
     try {
       const [st, trajRes] = await Promise.all([
         Api.getSpaceState(spaceId, { signal }),
@@ -1185,8 +1234,10 @@
       appState.trajectory = trajRes.trajectory || [];
       renderHeader();
       renderRevisionBar();
-      renderStage();
-      renderInspector();
+      if (!shouldOpenBench || appState.activeTab !== "research") {
+        renderStage();
+        renderInspector();
+      }
     } catch (err) {
       if (isAbortError(err)) return;
       if (epoch !== guards.upstreamEpoch || seq !== guards.spaceSeq) return;
@@ -1637,11 +1688,11 @@
   }
 
   async function loadInvestigation(spaceId, switchTab = true) {
-    const seq = ++guards.researchSeq;
-    const signal = nextSignal("researchCtrl");
+    const seq = ++guards.investigateSeq;
+    const signal = nextSignal("investigateCtrl");
     try {
       const inv = await Api.investigateSpace(spaceId, { signal });
-      if (seq !== guards.researchSeq) return;
+      if (seq !== guards.investigateSeq) return;
       appState.activeInvestigation = inv;
       appState.uiState.investigateAnchor = null;
       appState.uiState.researchSubtab = "overview";
@@ -1653,7 +1704,7 @@
       renderStage();
       renderInspector();
     } catch (err) {
-      if (isAbortError(err) || seq !== guards.researchSeq) return;
+      if (isAbortError(err) || seq !== guards.investigateSeq) return;
       showNotice(`Erro ao investigar ${spaceId}: ${err.message}`, true);
     }
   }
@@ -1723,9 +1774,15 @@
       renderSpacesList();
 
       if (appState.spaces.length > 0) {
+        const preferredAnalysis =
+          appState.activeSpaceId === null
+            ? appState.spaces.find((s) => s.space_id && s.space_id.startsWith("an_"))
+            : null;
         const targetSpace = appState.spaces.some((s) => s.space_id === appState.activeSpaceId)
           ? appState.activeSpaceId
-          : appState.spaces[0].space_id;
+          : preferredAnalysis
+            ? preferredAnalysis.space_id
+            : appState.spaces[0].space_id;
         await selectSpace(targetSpace);
       } else {
         appState.activeSpaceId = null;
@@ -1991,53 +2048,64 @@
 
   dom.clearSelectionBtn.addEventListener("click", () => selectResource(null));
 
-  dom.tabBtns.forEach((btn) => {
-    btn.addEventListener("click", () => {
-      appState.activeTab = btn.dataset.tab;
-      if (appState.activeTab === "compare") {
-        const leftId =
-          appState.uiState.compareLeftId ||
-          appState.spaces[0]?.head_state_id ||
-          appState.activeState?.state_id ||
-          "";
-        const rightId =
-          appState.uiState.compareRightId ||
-          appState.spaces[1]?.head_state_id ||
-          appState.spaces[0]?.head_state_id ||
-          "";
-        ensureCompareStates(leftId, rightId);
-      } else if (
-        appState.activeTab === "ingest" &&
-        !appState.activeProposalDetail &&
-        appState.ingestProposals.length > 0
-      ) {
-        loadIngestProposal(appState.ingestProposals[0].proposal_id, true);
-      } else if (appState.activeTab === "archive") {
-        refreshArchive();
-      } else if (appState.activeTab === "research") {
-        const anSpace = (appState.spaces || []).find((s) => s.space_id && s.space_id.startsWith("an_"));
-        const hasPendingReview = (appState.requests || []).some((r) => r.status === "ready_for_review");
-        if (!appState.activeInvestigation && anSpace && !hasPendingReview) {
-          appState.uiState.researchSubtab = "overview";
-          loadInvestigation(anSpace.space_id, false);
-          refreshRequests();
-        } else {
-          if (appState.activeInvestigation) {
-            appState.uiState.researchSubtab = "overview";
-          }
-          refreshRequests();
-          renderInspector();
-        }
+  function activateTab(tabName) {
+    appState.activeTab = tabName;
+    if (appState.activeTab === "compare") {
+      const leftId =
+        appState.uiState.compareLeftId ||
+        appState.spaces[0]?.head_state_id ||
+        appState.activeState?.state_id ||
+        "";
+      const rightId =
+        appState.uiState.compareRightId ||
+        appState.spaces[1]?.head_state_id ||
+        appState.spaces[0]?.head_state_id ||
+        "";
+      ensureCompareStates(leftId, rightId);
+    } else if (
+      appState.activeTab === "ingest" &&
+      !appState.activeProposalDetail &&
+      appState.ingestProposals.length > 0
+    ) {
+      loadIngestProposal(appState.ingestProposals[0].proposal_id, true);
+    } else if (appState.activeTab === "archive") {
+      refreshArchive();
+      renderStage();
+      renderInspector();
+    } else if (appState.activeTab === "research") {
+      const anSpace = (appState.spaces || []).find((s) => s.space_id && s.space_id.startsWith("an_"));
+      const hasPendingReview = (appState.requests || []).some((r) => r.status === "ready_for_review");
+      if (!appState.activeInvestigation && anSpace && !hasPendingReview) {
+        appState.uiState.researchSubtab = "overview";
+        loadInvestigation(anSpace.space_id, false);
+        refreshRequests();
       } else {
+        if (appState.activeInvestigation) {
+          appState.uiState.researchSubtab = "overview";
+        }
         renderStage();
         renderInspector();
+        refreshRequests();
       }
-    });
+    } else {
+      renderStage();
+      renderInspector();
+    }
+  }
+
+  dom.tabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.tab));
+  });
+
+  (dom.structNavBtns || []).forEach((btn) => {
+    btn.addEventListener("click", () => activateTab(btn.dataset.structTab));
   });
 
   if (dom.openArchiveTabBtn) {
     dom.openArchiveTabBtn.addEventListener("click", () => {
       appState.activeTab = "archive";
+      renderStage();
+      renderInspector();
       refreshArchive();
     });
   }
@@ -2046,8 +2114,9 @@
     dom.openResearchTabBtn.addEventListener("click", () => {
       appState.activeTab = "research";
       appState.uiState.researchSubtab = "requests";
-      refreshRequests();
+      renderStage();
       renderInspector();
+      refreshRequests();
     });
   }
 
@@ -2058,6 +2127,7 @@
         loadIngestProposal(appState.ingestProposals[0].proposal_id, true);
       } else {
         renderStage();
+        renderInspector();
       }
     });
   }

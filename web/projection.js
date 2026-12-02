@@ -70,24 +70,48 @@
     );
   }
 
+  function truncateClean(text, maxLen = 64) {
+    const s = String(text || "").trim().replace(/\s+/g, " ");
+    if (!s || s.length <= maxLen) return s;
+    const cut = s.slice(0, maxLen - 1);
+    const space = cut.lastIndexOf(" ");
+    return `${(space > 24 ? cut.slice(0, space) : cut).trim()}…`;
+  }
+
+  function deriveInvestigationTitle(meta, objective, findings, spaceId) {
+    const explicit = (meta.title || "").trim();
+    if (explicit) return explicit;
+    const obj = (objective || "").trim();
+    const startsInstructional = /^(Realizar|Elaborar|Executar|Proceder|Analisar)\s+/i.test(obj);
+    if (obj && obj.length <= 68 && !startsInstructional) {
+      return obj;
+    }
+    if (/socioecol[oó]gic/i.test(obj)) {
+      return "Transformações socioecológicas";
+    }
+    if ((findings || []).some((f) => f.kind === "transformation")) {
+      return "Transformações em investigação";
+    }
+    if ((findings || []).length > 0) {
+      return truncateClean(findings[0].title, 64);
+    }
+    return `Investigação ${spaceId}`;
+  }
+
   function buildEpistemicNote(inv, findings) {
     const srcCount = (inv.primary_sources || []).length;
     const fCount = findings.length;
     const eurekaCount = findings.filter((f) => f.kind === "eureka" || f.kind === "actr_candidate").length;
-    const lims = inv.limitations || [];
     const parts = [];
     parts.push(
       srcCount === 1
-        ? "Análise constituída sobre 1 fonte primária preservada."
-        : `Análise constituída sobre ${srcCount} fontes primárias preservadas.`
+        ? "Uma fonte primária preservada no RRS-K."
+        : `${srcCount} fontes primárias preservadas no RRS-K.`
     );
     if (fCount === 0) {
       parts.push("Nenhum achado causal ou Eureka constituído nesta etapa.");
     } else if (eurekaCount > 0) {
-      parts.push("Candidatos a Eureka permanecem abertos à verificação empírica e documental.");
-    }
-    if (lims.length > 0 && lims[0]?.description) {
-      parts.push(lims[0].description);
+      parts.push("Nenhum Eureka confirmado; causalidade e recorrência não demonstradas.");
     }
     return parts.join(" ");
   }
@@ -102,7 +126,7 @@
       }
       byTemp.get(label).push({
         id: a.id,
-        label: itemTitle(a),
+        label: truncateClean(itemTitle(a), 64),
       });
     }
     const groups = Array.from(byTemp.entries()).map(([label, items]) => ({
@@ -113,7 +137,7 @@
     if (groups.length > 0 && futureQuestions.length > 0) {
       groups.push({
         label: "Questões e desdobramentos em aberto",
-        items: futureQuestions.map((q) => ({ id: q.id, label: itemTitle(q) })),
+        items: futureQuestions.map((q) => ({ id: q.id, label: truncateClean(itemTitle(q), 64) })),
       });
     }
     return groups;
@@ -150,20 +174,21 @@
 
     const meta = inv.metadata || {};
     const objective = (meta.objective || "").trim();
-    const srcSummary =
+    const srcLabel =
       primarySources.length === 1
-        ? primarySources[0].original_filename || primarySources[0].record_id
+        ? `uma fonte (${primarySources[0].original_filename || primarySources[0].record_id})`
         : `${primarySources.length} fontes primárias`;
     const firstContext = primarySources.find((p) => p.context_label && p.context_label !== "desconhecido")?.context_label;
-    const title = objective
-      ? objective.length > 82
-        ? `${objective.slice(0, 79).trim()}…`
-        : objective
-      : `Investigação ${inv.space_id}`;
+    const title = deriveInvestigationTitle(meta, objective, normFindings, inv.space_id);
+    const elaboratorStr = meta.elaborator_name
+      ? meta.elaborator_model
+        ? `${meta.elaborator_name} (${meta.elaborator_model})`
+        : meta.elaborator_name
+      : null;
     const subtitleParts = [
       firstContext || null,
-      srcSummary,
-      meta.elaborator_name ? `Elaboração: ${meta.elaborator_name}` : null,
+      srcLabel,
+      elaboratorStr,
       inv.space_id,
     ].filter(Boolean);
 
