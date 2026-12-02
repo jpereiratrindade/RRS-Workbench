@@ -50,14 +50,16 @@ O `rrsw` atua como adaptador local mínimo: serve os arquivos estáticos em `web
   - `GET /v0.1/spaces/{space_id}/bundle` → exportação portátil de espaço e dependências
   - `POST /v0.1/bundles/import` → importação portátil de `SpaceBundle`
 
-## 4. Política *Read-First* no Incremento v0.1.0
+## 4. Política de Leitura Estrita (`read-only`) no Incremento v0.1.0
 
-Por padrão, o adaptador `rrsw` opera em modo **`read-first`**:
+Por padrão, o adaptador `rrsw` opera em modo estritamente **`read-only`**:
 
-- Permite todas as requisições `GET /api/*` (exploração e exportação de `SpaceBundle`).
-- Permite `POST /api/v0.1/bundles/import` (portabilidade explícita via `SpaceBundle`).
-- Bloqueia demais operações mutantes (`POST`, `PUT`, `PATCH`, `DELETE` sob `/api/*`) com HTTP `405 Method Not Allowed`, a menos que o usuário habilite explicitamente `--allow-mutations`.
-- Aceita troca dinâmica da instância `RRS-K` conectada via `POST /workbench/upstream` (restrita a endereços *loopback* `127.0.0.1` / `localhost`, salvo `--allow-remote-upstream`).
+- Permite apenas requisições `GET` e `HEAD` em `/api/*` (exploração e exportação de `SpaceBundle`).
+- Bloqueia todas as mutações (incluindo `POST /api/v0.1/bundles/import`) com HTTP `405 Method Not Allowed` (`READ_ONLY_MODE`).
+- A importação portátil via `SpaceBundle` pode ser habilitada isoladamente com `--allow-import` (modo `read+import`, exigindo ainda confirmação explícita na interface antes da escrita).
+- Demais operações mutantes (`POST`, `PUT`, `PATCH`, `DELETE` sob `/api/*`) exigem `--allow-mutations` (modo `read-write`).
+- Aceita troca dinâmica da instância `RRS-K` conectada via `POST /workbench/upstream` (restrita a endereços *loopback* `127.0.0.1` / `localhost`, salvo `--allow-remote-upstream`), somente após sondar `GET /health` e confirmar `"contract":"rrsk/0.1"` e `"ok":true`.
+- Requisições mutantes validam `Sec-Fetch-Site`, `Origin` vs `Host` e `Content-Type: application/json`, e o servidor impõe `--allow-remote-bind` para escuta fora de *loopback*.
 
 ## 5. O que foi evitado intencionalmente
 
@@ -76,3 +78,5 @@ Por padrão, o adaptador `rrsw` opera em modo **`read-first`**:
 | 02/12/2026 | `RestServer` do `RRS-K` não envia cabeçalhos CORS para origens locais distintas | Esperado pela separação | **Workbench** (adaptador local `/api/*`) | Resolvido no `rrsw` |
 | 02/12/2026 | `/health` e `/v0.1/verify` retornam campos na raiz enquanto `/v0.1/*` usam `{ contract, ok, op, result }` | Observação de contrato | **Workbench** / avaliar padronização futura no `RRS-K` | Tratado em `web/api.js` |
 | 02/12/2026 | Store legado (`rrsk-store/0.1`) permite leitura completa, mas rejeita `export_space_bundle` e `import_space_bundle` com `409 MIGRATION_REQUIRED` | Comportamento intencional do `RRS-K` v0.2.1 | **RRS-K** (migração explícita via `rrsk migrate-store`) | Preservado e exibido na UI |
+| 02/12/2026 | `GET /v0.1/verify` do `RRS-K` retorna HTTP `422` com relatório estruturado (`{ ok: false, invariants, replay }`) sem campo `error` quando há violações | Observação de contrato | **Workbench** (`web/api.js` e modal em `web/app.js`) | Resolvido e coberto por teste de integração |
+| 02/12/2026 | Exceção automática de `bundles/import` em `read-first` e troca de upstream sem validação prévia de contrato comprometiam previsibilidade | Lacuna de segurança/UX | **Workbench** (`--allow-import`, probe `/health`, guardas assíncronos e CSRF) | Resolvido e coberto por testes |

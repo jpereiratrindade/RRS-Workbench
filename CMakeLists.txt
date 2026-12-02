@@ -44,3 +44,27 @@ target_compile_definitions(rrsw_tests PRIVATE
 enable_testing()
 add_test(NAME rrsw_tests COMMAND rrsw_tests)
 
+find_program(NODE_BIN node HINTS "$ENV{HOME}/.local/opt/node-current/bin")
+if(NODE_BIN)
+    add_test(
+        NAME rrsw_ui_tests
+        COMMAND ${NODE_BIN} --test ${CMAKE_CURRENT_SOURCE_DIR}/tests/ui_tests.mjs
+    )
+endif()
+
+set(RRSW_RRSK_BIN "" CACHE FILEPATH "Optional path to rrsk binary for real integration tests")
+if(RRSW_RRSK_BIN)
+    cmake_path(ABSOLUTE_PATH RRSW_RRSK_BIN BASE_DIRECTORY "${CMAKE_BINARY_DIR}" OUTPUT_VARIABLE RRSK_BIN)
+else()
+    find_program(RRSK_BIN rrsk HINTS "$ENV{HOME}/.local/bin")
+endif()
+
+find_program(PYTHON3_BIN python3)
+if(RRSK_BIN AND EXISTS "${RRSK_BIN}" AND PYTHON3_BIN)
+    add_test(
+        NAME rrsw_integration_rrsk
+        COMMAND ${PYTHON3_BIN} ${CMAKE_CURRENT_SOURCE_DIR}/tests/integration_rrsk_test.py
+            --rrsw $<TARGET_FILE:rrsw>
+            --rrsk ${RRSK_BIN}
+    )
+endif()

@@ -39,7 +39,10 @@ void print_usage() {
               << "  --port <porta>            Porta HTTP do Workbench (padrao: 8090)\n"
               << "  --upstream <url>          URL da REST API do RRS-K (padrao: http://127.0.0.1:8080)\n"
               << "  --web-dir <caminho>       Diretorio dos arquivos web (padrao: " << RRSW_DEFAULT_WEB_DIR << ")\n"
-              << "  --allow-mutations         Permite encaminhar mutacoes (/api/*) alem de bundles/import\n"
+              << "  --max-body-mb <N>         Limite de corpo HTTP em MiB, 1..512 (padrao: 16)\n"
+              << "  --allow-import            Habilita POST /api/v0.1/bundles/import no modo leitura\n"
+              << "  --allow-mutations         Permite encaminhar todas as mutacoes (/api/*)\n"
+              << "  --allow-remote-bind       Permite escutar em hosts nao-loopback (sem auth/TLS)\n"
               << "  --allow-remote-upstream   Permite apontar upstream para hosts nao-loopback\n"
               << "  --version                 Exibe a versao\n"
               << "  --help                    Exibe esta ajuda\n";
@@ -52,7 +55,10 @@ int main(int argc, char** argv) {
     std::uint16_t port = 8090;
     std::string upstream_raw = "http://127.0.0.1:8080";
     std::filesystem::path web_dir = RRSW_DEFAULT_WEB_DIR;
+    std::size_t max_body_mb = 16;
+    bool allow_import = false;
     bool allow_mutations = false;
+    bool allow_remote_bind = false;
     bool allow_remote_upstream = false;
 
     for (int i = 1; i < argc; ++i) {
@@ -89,14 +95,33 @@ int main(int argc, char** argv) {
             upstream_raw = std::string(require_val(arg));
         } else if (arg == "--web-dir") {
             web_dir = std::filesystem::path(require_val(arg));
+        } else if (arg == "--max-body-mb") {
+            const auto v = require_val(arg);
+            unsigned long parsed_mb = 0;
+            const auto [ptr, ec] = std::from_chars(v.data(), v.data() + v.size(), parsed_mb);
+            if (ec != std::errc{} || ptr != v.data() + v.size() || parsed_mb < 1 || parsed_mb > 512) {
+                std::cerr << "Erro: --max-body-mb invalido '" << v << "' (use inteiro entre 1 e 512).\n";
+                return 2;
+            }
+            max_body_mb = static_cast<std::size_t>(parsed_mb);
+        } else if (arg == "--allow-import") {
+            allow_import = true;
         } else if (arg == "--allow-mutations") {
             allow_mutations = true;
+        } else if (arg == "--allow-remote-bind") {
+            allow_remote_bind = true;
         } else if (arg == "--allow-remote-upstream") {
             allow_remote_upstream = true;
         } else {
             std::cerr << "Erro: opcao desconhecida '" << arg << "'. Use --help.\n";
             return 2;
         }
+    }
+
+    if (!allow_remote_bind && !rrsw::http::is_loopback_host(host)) {
+        std::cerr << "Erro: host de escuta '" << host
+                  << "' nao e loopback. O rrsw nao implementa autenticacao/TLS; mantenha em 127.0.0.1/localhost ou use --allow-remote-bind atras de proxy autenticado.\n";
+        return 2;
     }
 
     auto upstream = rrsw::http::parse_http_url(upstream_raw);
@@ -114,15 +139,18 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    const std::size_t max_body_bytes = max_body_mb * 1024u * 1024u;
     rrsw::server::ServerConfig config{
         .web_dir = std::move(web_dir),
         .upstream = *upstream,
+        .allow_import = allow_import,
         .allow_mutations = allow_mutations,
         .allow_remote_upstream = allow_remote_upstream,
+        .max_body_bytes = max_body_bytes,
         .version = RRSW_VERSION,
     };
 
-    auto client = std::make_shared<rrsw::upstream::TcpUpstreamClient>();
+    auto client = std::make_shared<rrsw::upstream::TcpUpstreamClient>(max_body_bytes);
     rrsw::server::WorkbenchServer server(std::move(config), std::move(client));
 
     const auto started = server.start(host, port);
@@ -135,15 +163,18 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
+    const std::string_view mode_label =
+        allow_mutations ? "read-write" : (allow_import ? "read+import" : "read-only");
+
     std::cout << "RRS-Workbench v" << RRSW_VERSION << "\n"
               << "  URL:      http://" << host << ":" << *started << "\n"
               << "  RRS-K:    " << upstream->to_string() << "\n"
-              << "  Modo:     " << (allow_mutations ? "read-write" : "read-first") << "\n"
-              << "  Web dir:  " << std::filesystem::weakly_canonical(web_dir).string() << "\n"
+              << "  Modo:     " << mode_label << "\n"
+              << "  Max body: " << max_body_mb << " MiB\n"
+              << "  Web dir:  " << std::filesystem::weakly_canonical(config.web_dir).string() << "\n"
               << std::flush;
 
     server.serve_loop();
     g_server = nullptr;
     return 0;
 }
-

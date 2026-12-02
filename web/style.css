@@ -261,6 +261,11 @@ a:focus-visible,
   justify-content: center;
   cursor: pointer;
 }
+.file-btn.disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 
 .sidebar-footer {
   margin-top: auto;
@@ -815,6 +820,33 @@ a:focus-visible,
 .tag-shared {
   background: #fff4df;
   border-color: #ecd19e;
+}
+.tag-err {
+  background: #fde8e8;
+  border-color: #ebb0b0;
+  color: #8b2020;
+}
+.violation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.violation-list li {
+  background: #fff4f4;
+  border: 1px solid #f0c2c2;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12.5px;
+  color: #7c1f1f;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 /* Revision bar */

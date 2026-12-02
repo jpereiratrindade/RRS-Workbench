@@ -47,7 +47,7 @@
             <button type="submit" class="btn btn-sm">Conectar</button>
           </form>
           <div class="meta-row">
-            <span id="adapter-mode" class="chip">modo: read-first</span>
+            <span id="adapter-mode" class="chip">modo: read-only</span>
             <button id="verify-btn" type="button" class="btn btn-ghost btn-sm">
               Verificar store
             </button>
@@ -70,7 +70,7 @@
             <button id="export-bundle-btn" type="button" class="btn btn-secondary btn-sm" disabled>
               Exportar espaço
             </button>
-            <label class="btn btn-ghost btn-sm file-btn">
+            <label id="import-bundle-label" class="btn btn-ghost btn-sm file-btn">
               Importar…
               <input id="import-bundle-input" type="file" accept=".json,application/json" hidden />
             </label>

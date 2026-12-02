@@ -165,6 +165,8 @@ HttpResponse json_error_response(
     resp.headers.emplace("Content-Type", "application/json; charset=utf-8");
     resp.headers.emplace("Cache-Control", "no-store");
     resp.headers.emplace("Connection", "close");
+    resp.headers.emplace("X-Content-Type-Options", "nosniff");
+    resp.headers.emplace("Referrer-Policy", "no-referrer");
     resp.body = std::format(
         "{{\"ok\":false,\"error\":{{\"code\":\"{}\",\"message\":\"{}\"}}}}\n",
         json_escape(code),

@@ -134,7 +134,7 @@
       }
     }
 
-    const iterations = 90;
+    const iterations = n <= 60 ? 90 : n <= 180 ? 35 : 0;
     for (let step = 0; step < iterations; step += 1) {
       for (let i = 0; i < n; i += 1) {
         for (let j = i + 1; j < n; j += 1) {
@@ -273,26 +273,31 @@
     viewport.appendChild(edgeLayer);
     viewport.appendChild(nodeLayer);
 
-    const query = uiState.networkSearch.trim().toLowerCase();
+    const identityById = new Map((state.identities || []).map((x) => [x.id, x]));
+    const labelCache = new Map();
+    for (const ident of state.identities || []) {
+      labelCache.set(ident.id, getIdentityLabel(state, ident.id));
+    }
 
-    function matchesSearch(ident) {
+    function matchesSearch(ident, query) {
       if (!query) return true;
-      const label = getIdentityLabel(state, ident.id).toLowerCase();
+      const label = (labelCache.get(ident.id) || "").toLowerCase();
       return ident.id.toLowerCase().includes(query) || label.includes(query);
     }
 
-    function isHighlightedId(id) {
+    function isHighlightedId(id, query) {
       if (constituentFilterIds && !constituentFilterIds.has(id)) {
         return false;
       }
       if (!query) return true;
-      const ident = (state.identities || []).find((x) => x.id === id);
-      return ident ? matchesSearch(ident) : id.toLowerCase().includes(query);
+      const ident = identityById.get(id);
+      return ident ? matchesSearch(ident, query) : id.toLowerCase().includes(query);
     }
 
     const edgeRefs = [];
 
     function renderEdges() {
+      const query = uiState.networkSearch.trim().toLowerCase();
       edgeLayer.innerHTML = "";
       edgeRefs.length = 0;
 
@@ -308,8 +313,8 @@
           (query &&
             !rel.kind.toLowerCase().includes(query) &&
             !rel.id.toLowerCase().includes(query) &&
-            !isHighlightedId(rel.source_id) &&
-            !isHighlightedId(rel.target_id));
+            !isHighlightedId(rel.source_id, query) &&
+            !isHighlightedId(rel.target_id, query));
 
         const line = svgEl("line", {
           x1: p1.x,
@@ -342,6 +347,7 @@
           target: rel.target_id,
           line,
           textEl,
+          yOffset: -5,
         });
       }
 
@@ -356,8 +362,8 @@
           const dim =
             query &&
             !corr.kind.toLowerCase().includes(query) &&
-            !isHighlightedId(corr.left_resource_id) &&
-            !isHighlightedId(corr.right_resource_id);
+            !isHighlightedId(corr.left_resource_id, query) &&
+            !isHighlightedId(corr.right_resource_id, query);
 
           const line = svgEl("line", {
             x1: p1.x,
@@ -389,6 +395,7 @@
             target: corr.right_resource_id,
             line,
             textEl,
+            yOffset: 12,
           });
         }
       }
@@ -405,12 +412,13 @@
         ref.line.setAttribute("y2", p2.y);
         if (ref.textEl) {
           ref.textEl.setAttribute("x", (p1.x + p2.x) / 2);
-          ref.textEl.setAttribute("y", (p1.y + p2.y) / 2 - 5);
+          ref.textEl.setAttribute("y", (p1.y + p2.y) / 2 + ref.yOffset);
         }
       }
     }
 
     function renderNodes() {
+      const query = uiState.networkSearch.trim().toLowerCase();
       nodeLayer.innerHTML = "";
       for (const ident of state.identities || []) {
         const p = positions.get(ident.id);
@@ -418,7 +426,7 @@
         const origin = getPrimaryOrigin(state, ident.id);
         const color = originColors.get(origin) || "#1a7dc4";
         const isSel = selection && selection.type === "identity" && selection.id === ident.id;
-        const dim = !isHighlightedId(ident.id);
+        const dim = !isHighlightedId(ident.id, query);
 
         const g = svgEl("g", {
           transform: `translate(${p.x} ${p.y})`,
@@ -442,7 +450,7 @@
           "text-anchor": "middle",
           class: "node-caption",
         });
-        capText.textContent = truncate(getIdentityLabel(state, ident.id), 28);
+        capText.textContent = truncate(labelCache.get(ident.id) || ident.id, 28);
 
         g.appendChild(circle);
         g.appendChild(idText);
@@ -533,15 +541,16 @@
 
     searchInput.addEventListener("input", () => {
       uiState.networkSearch = searchInput.value;
-      renderNetworkView(container, ctx);
+      renderEdges();
+      renderNodes();
     });
     labelsToggle.addEventListener("change", () => {
       uiState.showEdgeLabels = labelsToggle.checked;
-      renderNetworkView(container, ctx);
+      renderEdges();
     });
     corrToggle.addEventListener("change", () => {
       uiState.showCorrespondences = corrToggle.checked;
-      renderNetworkView(container, ctx);
+      renderEdges();
     });
 
     const legend = el("div", { className: "network-legend" });
@@ -576,9 +585,16 @@
       el("option", { value: "materialities", textContent: "Materialidades compartilhadas" }),
     ]);
     modeSelect.value = uiState.matrixMode;
-    modeSelect.addEventListener("change", () => {
-      uiState.matrixMode = modeSelect.value;
-      renderMatrixView(container, ctx);
+
+    const filterInput = el("input", {
+      type: "search",
+      className: "search-input",
+      placeholder: "Filtrar identidades na matriz…",
+      value: uiState.matrixSearch || "",
+    });
+    const infoSpan = el("span", {
+      className: "muted-small",
+      textContent: "Passe o mouse para alinhar linha/coluna; clique em uma célula para inspecionar.",
     });
 
     panel.appendChild(
@@ -586,15 +602,42 @@
         el("div", { className: "toolbar-group" }, [
           el("strong", { textContent: "Modo da matriz:" }),
           modeSelect,
+          filterInput,
         ]),
-        el("span", {
-          className: "muted-small",
-          textContent: "Passe o mouse para alinhar linha/coluna; clique em uma célula para inspecionar.",
-        }),
+        infoSpan,
       ])
     );
 
-    const identities = [...(state.identities || [])]
+    const matrixScroll = el("div", { className: "matrix-scroll" });
+    panel.appendChild(matrixScroll);
+
+    // Pre-index relations, correspondences, and materialities in O(E + V)
+    const relMap = new Map();
+    for (const r of state.relations || []) {
+      const k = `${r.source_id}\0${r.target_id}`;
+      let arr = relMap.get(k);
+      if (!arr) {
+        arr = [];
+        relMap.set(k, arr);
+      }
+      arr.push(r);
+    }
+
+    const corrMap = new Map();
+    for (const c of state.correspondences || []) {
+      const a = c.left_resource_id <= c.right_resource_id ? c.left_resource_id : c.right_resource_id;
+      const b = c.left_resource_id <= c.right_resource_id ? c.right_resource_id : c.left_resource_id;
+      const k = `${a}\0${b}`;
+      let arr = corrMap.get(k);
+      if (!arr) {
+        arr = [];
+        corrMap.set(k, arr);
+      }
+      arr.push(c);
+    }
+
+    const matSets = new Map();
+    const baseIdentities = [...(state.identities || [])]
       .filter((id) => !constituentFilterIds || constituentFilterIds.has(id.id))
       .sort((a, b) => {
         const oa = getPrimaryOrigin(state, a.id);
@@ -603,116 +646,181 @@
         return a.id.localeCompare(b.id);
       });
 
-    if (identities.length === 0) {
-      panel.appendChild(
-        el("div", { className: "matrix-scroll" }, [
-          el("p", { className: "muted", textContent: "Sem identidades neste recorte." }),
-        ])
-      );
-      container.replaceChildren(panel);
-      return;
+    for (const ident of baseIdentities) {
+      matSets.set(ident.id, new Set((ident.provenance && ident.provenance.materiality_ids) || []));
     }
 
-    const table = el("table", { className: "matrix-table" });
-    const theadRow = el("tr", {}, [el("th", { textContent: "Origem \\ Destino" })]);
-    identities.forEach((colId) => {
-      theadRow.appendChild(
-        el("th", {
-          textContent: colId.id,
-          title: `${colId.id} · ${getIdentityLabel(state, colId.id)}`,
-        })
-      );
-    });
-    table.appendChild(el("thead", {}, theadRow));
+    function renderTable() {
+      const q = (uiState.matrixSearch || "").trim().toLowerCase();
+      const identities = q
+        ? baseIdentities.filter((id) => {
+            const label = getIdentityLabel(state, id.id).toLowerCase();
+            return id.id.toLowerCase().includes(q) || label.includes(q);
+          })
+        : baseIdentities;
 
-    const tbody = el("tbody");
-    identities.forEach((rowId, rIdx) => {
-      const tr = el("tr");
-      tr.appendChild(
-        el("th", {
-          textContent: `${rowId.id} (${getPrimaryOrigin(state, rowId.id)})`,
-          title: getIdentityLabel(state, rowId.id),
-        })
-      );
+      if (identities.length > 100) {
+        infoSpan.textContent = `Exibindo ${identities.length}×${identities.length} células — use o filtro acima para recortar.`;
+      } else {
+        infoSpan.textContent =
+          "Passe o mouse para alinhar linha/coluna; clique em uma célula para inspecionar.";
+      }
 
-      identities.forEach((colId, cIdx) => {
-        const td = el("td");
-        if (uiState.matrixMode === "relations") {
-          const hits = (state.relations || []).filter(
-            (r) => r.source_id === rowId.id && r.target_id === colId.id
-          );
-          if (hits.length > 0) {
-            td.className = "matrix-cell-active";
-            td.textContent = String(hits.length);
-            td.title = hits.map((h) => `${h.id}: ${h.kind}`).join("\n");
-            td.addEventListener("click", () =>
-              onSelect({ type: "relation", id: hits[0].id, data: hits[0] })
-            );
-          } else {
-            td.textContent = "·";
+      if (identities.length === 0) {
+        matrixScroll.replaceChildren(
+          el("p", { className: "muted", textContent: "Sem identidades neste recorte." })
+        );
+        return;
+      }
+
+      const table = el("table", { className: "matrix-table" });
+      const theadRow = el("tr", {}, [el("th", { textContent: "Origem \\ Destino" })]);
+      identities.forEach((colId) => {
+        theadRow.appendChild(
+          el("th", {
+            textContent: colId.id,
+            title: `${colId.id} · ${getIdentityLabel(state, colId.id)}`,
+          })
+        );
+      });
+      table.appendChild(el("thead", {}, theadRow));
+
+      const tbody = el("tbody");
+      let hoveredRow = null;
+      let hoveredColIdx = -1;
+
+      function clearHover() {
+        if (hoveredRow) {
+          hoveredRow.classList.remove("matrix-row-hover");
+          hoveredRow = null;
+        }
+        if (hoveredColIdx >= 0) {
+          for (const row of tbody.rows) {
+            if (row.cells[hoveredColIdx]) {
+              row.cells[hoveredColIdx].classList.remove("matrix-col-hover");
+            }
           }
-        } else if (uiState.matrixMode === "correspondences") {
-          const hits = (state.correspondences || []).filter(
-            (c) =>
-              (c.left_resource_id === rowId.id && c.right_resource_id === colId.id) ||
-              (c.right_resource_id === rowId.id && c.left_resource_id === colId.id)
-          );
-          if (hits.length > 0) {
-            td.className = "matrix-cell-corr";
-            td.textContent = String(hits.length);
-            td.title = hits.map((h) => `${h.id}: ${h.kind}`).join("\n");
-            td.addEventListener("click", () =>
-              onSelect({ type: "correspondence", id: hits[0].id, data: hits[0] })
-            );
-          } else {
-            td.textContent = "·";
-          }
-        } else {
-          if (rowId.id === colId.id) {
-            td.textContent = "—";
-          } else {
-            const mA = new Set((rowId.provenance && rowId.provenance.materiality_ids) || []);
-            const mB = (colId.provenance && colId.provenance.materiality_ids) || [];
-            const shared = mB.filter((m) => mA.has(m));
-            if (shared.length > 0) {
-              td.className = "matrix-cell-shared";
-              td.textContent = String(shared.length);
-              td.title = `Materialidades compartilhadas: ${shared.join(", ")}`;
-              td.addEventListener("click", () =>
-                onSelect({
-                  type: "shared-materialities",
-                  id: `${rowId.id}↔${colId.id}`,
-                  data: { left: rowId, right: colId, materialityIds: shared },
-                })
-              );
+          hoveredColIdx = -1;
+        }
+      }
+
+      tbody.addEventListener("mouseover", (ev) => {
+        const td = ev.target && ev.target.closest ? ev.target.closest("td") : null;
+        if (!td || !tbody.contains(td)) return;
+        const tr = td.parentElement;
+        const colIdx = td.cellIndex;
+        if (tr === hoveredRow && colIdx === hoveredColIdx) return;
+        clearHover();
+        hoveredRow = tr;
+        hoveredColIdx = colIdx;
+        tr.classList.add("matrix-row-hover");
+        for (const row of tbody.rows) {
+          if (row.cells[colIdx]) row.cells[colIdx].classList.add("matrix-col-hover");
+        }
+      });
+      tbody.addEventListener("mouseleave", clearHover);
+
+      identities.forEach((rowId) => {
+        const tr = el("tr");
+        tr.appendChild(
+          el("th", {
+            textContent: `${rowId.id} (${getPrimaryOrigin(state, rowId.id)})`,
+            title: getIdentityLabel(state, rowId.id),
+          })
+        );
+
+        identities.forEach((colId) => {
+          const td = el("td");
+          if (uiState.matrixMode === "relations") {
+            const hits = relMap.get(`${rowId.id}\0${colId.id}`) || [];
+            if (hits.length > 0) {
+              td.className = "matrix-cell-active";
+              td.textContent = String(hits.length);
+              td.title = hits.map((h) => `${h.id}: ${h.kind}`).join("\n");
+              td.addEventListener("click", () => {
+                if (hits.length === 1) {
+                  onSelect({ type: "relation", id: hits[0].id, data: hits[0] });
+                } else {
+                  onSelect({
+                    type: "relation-group",
+                    id: `${rowId.id}→${colId.id}`,
+                    data: { source: rowId, target: colId, items: hits },
+                  });
+                }
+              });
             } else {
               td.textContent = "·";
             }
+          } else if (uiState.matrixMode === "correspondences") {
+            const a = rowId.id <= colId.id ? rowId.id : colId.id;
+            const b = rowId.id <= colId.id ? colId.id : rowId.id;
+            const hits = corrMap.get(`${a}\0${b}`) || [];
+            if (hits.length > 0) {
+              td.className = "matrix-cell-corr";
+              td.textContent = String(hits.length);
+              td.title = hits.map((h) => `${h.id}: ${h.kind}`).join("\n");
+              td.addEventListener("click", () => {
+                if (hits.length === 1) {
+                  onSelect({ type: "correspondence", id: hits[0].id, data: hits[0] });
+                } else {
+                  onSelect({
+                    type: "correspondence-group",
+                    id: `${rowId.id}↔${colId.id}`,
+                    data: { source: rowId, target: colId, items: hits },
+                  });
+                }
+              });
+            } else {
+              td.textContent = "·";
+            }
+          } else {
+            if (rowId.id === colId.id) {
+              td.textContent = "—";
+            } else {
+              const mA = matSets.get(rowId.id);
+              const mB = matSets.get(colId.id);
+              const shared = [];
+              if (mA && mB) {
+                for (const m of mB) {
+                  if (mA.has(m)) shared.push(m);
+                }
+              }
+              if (shared.length > 0) {
+                td.className = "matrix-cell-shared";
+                td.textContent = String(shared.length);
+                td.title = `Materialidades compartilhadas: ${shared.join(", ")}`;
+                td.addEventListener("click", () =>
+                  onSelect({
+                    type: "shared-materialities",
+                    id: `${rowId.id}↔${colId.id}`,
+                    data: { left: rowId, right: colId, materialityIds: shared },
+                  })
+                );
+              } else {
+                td.textContent = "·";
+              }
+            }
           }
-        }
-
-        td.addEventListener("mouseenter", () => {
-          tr.classList.add("matrix-row-hover");
-          for (const row of tbody.rows) {
-            if (row.cells[cIdx + 1]) row.cells[cIdx + 1].classList.add("matrix-col-hover");
-          }
+          tr.appendChild(td);
         });
-        td.addEventListener("mouseleave", () => {
-          tr.classList.remove("matrix-row-hover");
-          for (const row of tbody.rows) {
-            if (row.cells[cIdx + 1]) row.cells[cIdx + 1].classList.remove("matrix-col-hover");
-          }
-        });
 
-        tr.appendChild(td);
+        tbody.appendChild(tr);
       });
 
-      tbody.appendChild(tr);
-      void rIdx;
+      table.appendChild(tbody);
+      matrixScroll.replaceChildren(table);
+    }
+
+    modeSelect.addEventListener("change", () => {
+      uiState.matrixMode = modeSelect.value;
+      renderTable();
+    });
+    filterInput.addEventListener("input", () => {
+      uiState.matrixSearch = filterInput.value;
+      renderTable();
     });
 
-    table.appendChild(tbody);
-    panel.appendChild(el("div", { className: "matrix-scroll" }, table));
+    renderTable();
     container.replaceChildren(panel);
   }
 
@@ -743,78 +851,87 @@
       value: uiState.descriptorSearch,
     });
 
-    dimSelect.addEventListener("change", () => {
-      uiState.descriptorDimension = dimSelect.value;
-      renderDescriptorsView(container, ctx);
-    });
-    statusSelect.addEventListener("change", () => {
-      uiState.descriptorStatus = statusSelect.value;
-      renderDescriptorsView(container, ctx);
-    });
-    queryInput.addEventListener("input", () => {
-      uiState.descriptorSearch = queryInput.value;
-      renderDescriptorsView(container, ctx);
-    });
-
-    const q = uiState.descriptorSearch.trim().toLowerCase();
-    const filtered = (state.descriptors || []).filter((d) => {
-      if (constituentFilterIds && !constituentFilterIds.has(d.id) && !constituentFilterIds.has(d.target_id)) {
-        return false;
-      }
-      if (uiState.descriptorDimension && d.dimension !== uiState.descriptorDimension) {
-        return false;
-      }
-      if (uiState.descriptorStatus === "active" && d.status !== "active") {
-        return false;
-      }
-      if (q) {
-        const hay = `${d.id} ${d.target_id} ${d.dimension} ${d.value}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const countSpan = el("span", { className: "muted-small", textContent: "0 descritor(es)" });
 
     panel.appendChild(
       el("div", { className: "view-toolbar" }, [
         el("div", { className: "toolbar-group" }, [dimSelect, statusSelect, queryInput]),
-        el("span", { className: "muted-small", textContent: `${filtered.length} descritor(es)` }),
+        countSpan,
       ])
     );
 
     const tbody = el("tbody");
-    for (const d of filtered) {
-      const targetBtn = el("button", {
-        type: "button",
-        className: "link-btn mono",
-        textContent: d.target_id,
-        onClick: () => {
-          const ident = (state.identities || []).find((i) => i.id === d.target_id);
-          if (ident) {
-            onSelect({ type: "identity", id: ident.id, data: ident });
-          } else {
-            onSelect({ type: "descriptor", id: d.id, data: d });
-          }
-        },
-      });
-      const idBtn = el("button", {
-        type: "button",
-        className: "link-btn mono",
-        textContent: d.id,
-        onClick: () => onSelect({ type: "descriptor", id: d.id, data: d }),
+    const identityById = new Map((state.identities || []).map((i) => [i.id, i]));
+
+    function renderRows() {
+      const q = uiState.descriptorSearch.trim().toLowerCase();
+      const filtered = (state.descriptors || []).filter((d) => {
+        if (constituentFilterIds && !constituentFilterIds.has(d.id) && !constituentFilterIds.has(d.target_id)) {
+          return false;
+        }
+        if (uiState.descriptorDimension && d.dimension !== uiState.descriptorDimension) {
+          return false;
+        }
+        if (uiState.descriptorStatus === "active" && d.status !== "active") {
+          return false;
+        }
+        if (q) {
+          const hay = `${d.id} ${d.target_id} ${d.dimension} ${d.value}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
       });
 
-      tbody.appendChild(
-        el("tr", {}, [
-          el("td", {}, idBtn),
-          el("td", {}, targetBtn),
-          el("td", { className: "mono", textContent: d.dimension }),
-          el("td", { textContent: d.value }),
-          el("td", { className: "mono", textContent: d.status }),
-          el("td", { className: "mono", textContent: d.supersedes || "—" }),
-          el("td", { className: "mono", textContent: getPrimaryOrigin(state, d.id) }),
-        ])
-      );
+      countSpan.textContent = `${filtered.length} descritor(es)`;
+      const rows = [];
+      for (const d of filtered) {
+        const targetBtn = el("button", {
+          type: "button",
+          className: "link-btn mono",
+          textContent: d.target_id,
+          onClick: () => {
+            const ident = identityById.get(d.target_id);
+            if (ident) {
+              onSelect({ type: "identity", id: ident.id, data: ident });
+            } else {
+              onSelect({ type: "descriptor", id: d.id, data: d });
+            }
+          },
+        });
+        const idBtn = el("button", {
+          type: "button",
+          className: "link-btn mono",
+          textContent: d.id,
+          onClick: () => onSelect({ type: "descriptor", id: d.id, data: d }),
+        });
+
+        rows.push(
+          el("tr", {}, [
+            el("td", {}, idBtn),
+            el("td", {}, targetBtn),
+            el("td", { className: "mono", textContent: d.dimension }),
+            el("td", { textContent: d.value }),
+            el("td", { className: "mono", textContent: d.status }),
+            el("td", { className: "mono", textContent: d.supersedes || "—" }),
+            el("td", { className: "mono", textContent: getPrimaryOrigin(state, d.id) }),
+          ])
+        );
+      }
+      tbody.replaceChildren(...rows);
     }
+
+    dimSelect.addEventListener("change", () => {
+      uiState.descriptorDimension = dimSelect.value;
+      renderRows();
+    });
+    statusSelect.addEventListener("change", () => {
+      uiState.descriptorStatus = statusSelect.value;
+      renderRows();
+    });
+    queryInput.addEventListener("input", () => {
+      uiState.descriptorSearch = queryInput.value;
+      renderRows();
+    });
 
     const table = el("table", { className: "data-table" }, [
       el(
@@ -833,6 +950,7 @@
       tbody,
     ]);
 
+    renderRows();
     panel.appendChild(el("div", { className: "data-table-wrap" }, table));
     container.replaceChildren(panel);
   }
@@ -880,14 +998,30 @@
   }
 
   function renderCompareView(container, ctx) {
-    const { state, spaces, uiState, onSelectCompare } = ctx;
+    const { state, spaces, trajectory, uiState, onSelectCompare } = ctx;
     const panel = el("div", { className: "card-panel" });
 
-    const options = spaces.map((sp) => ({
-      value: sp.head_state_id,
-      label: `${sp.space_id} (${sp.head_state_id})`,
-    }));
-    if (!options.some((o) => o.value === state.state_id)) {
+    const seenOptionValues = new Set();
+    const options = [];
+    for (const sp of spaces) {
+      if (!seenOptionValues.has(sp.head_state_id)) {
+        seenOptionValues.add(sp.head_state_id);
+        options.push({
+          value: sp.head_state_id,
+          label: `${sp.space_id} (${sp.head_state_id})`,
+        });
+      }
+    }
+    for (const item of trajectory || []) {
+      if (!seenOptionValues.has(item.state_id)) {
+        seenOptionValues.add(item.state_id);
+        options.push({
+          value: item.state_id,
+          label: `${item.state_id} (${item.operation})`,
+        });
+      }
+    }
+    if (state && !seenOptionValues.has(state.state_id)) {
       options.unshift({ value: state.state_id, label: `${state.state_id} (ativo)` });
     }
 
@@ -1010,4 +1144,3 @@
     renderCompareView,
   };
 })();
-

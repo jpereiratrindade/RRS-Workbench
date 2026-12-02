@@ -24,6 +24,7 @@
       viewport: { x: 0, y: 0, scale: 1 },
       nodePositions: new Map(),
       matrixMode: "relations",
+      matrixSearch: "",
       descriptorDimension: "",
       descriptorStatus: "active",
       descriptorSearch: "",
@@ -32,6 +33,43 @@
       compareStates: new Map(),
     },
   };
+
+  const guards = {
+    upstreamEpoch: 0,
+    spaceSeq: 0,
+    stateSeq: 0,
+    constituentSeq: 0,
+    compareSeq: 0,
+    provenanceSeq: 0,
+    refreshCtrl: null,
+    spaceCtrl: null,
+    stateCtrl: null,
+    constituentCtrl: null,
+    compareCtrl: null,
+    provenanceCtrl: null,
+  };
+
+  function nextSignal(ctrlKey) {
+    if (guards[ctrlKey]) {
+      guards[ctrlKey].abort();
+    }
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    guards[ctrlKey] = ctrl;
+    return ctrl ? ctrl.signal : undefined;
+  }
+
+  function abortFlows(keys) {
+    for (const k of keys) {
+      if (guards[k]) {
+        guards[k].abort();
+        guards[k] = null;
+      }
+    }
+  }
+
+  function isAbortError(err) {
+    return Boolean(err && err.name === "AbortError");
+  }
 
   const dom = {
     connBadge: document.getElementById("conn-badge"),
@@ -44,6 +82,7 @@
     refreshBtn: document.getElementById("refresh-btn"),
     spacesList: document.getElementById("spaces-list"),
     exportBundleBtn: document.getElementById("export-bundle-btn"),
+    importBundleLabel: document.getElementById("import-bundle-label"),
     importBundleInput: document.getElementById("import-bundle-input"),
     activeSpaceLabel: document.getElementById("active-space-label"),
     activeStateBadge: document.getElementById("active-state-badge"),
@@ -335,13 +374,21 @@
     card.appendChild(loading);
     container.appendChild(card);
 
-    Api.traceProvenance(stateId, resourceId)
+    const epoch = guards.upstreamEpoch;
+    const seq = ++guards.provenanceSeq;
+    const signal = nextSignal("provenanceCtrl");
+
+    Api.traceProvenance(stateId, resourceId, { signal })
       .then((trace) => {
+        if (epoch !== guards.upstreamEpoch) return;
         appState.provenanceCache.set(cacheKey, trace);
+        if (seq !== guards.provenanceSeq || !card.isConnected) return;
         loading.remove();
         buildBody(trace);
       })
       .catch((err) => {
+        if (isAbortError(err)) return;
+        if (epoch !== guards.upstreamEpoch || seq !== guards.provenanceSeq || !card.isConnected) return;
         loading.textContent = `Erro ao consultar proveniência: ${err.message}`;
       });
   }
@@ -563,6 +610,36 @@
       return;
     }
 
+    if (sel.type === "relation-group") {
+      const { source, target, items } = sel.data;
+      cards.push(
+        el("div", { className: "inspector-card" }, [
+          el("h3", { textContent: `${source.id} → ${target.id}` }),
+          el("p", {
+            className: "muted-small",
+            textContent: `${items.length} relações registradas entre estas identidades:`,
+          }),
+          el(
+            "ul",
+            { className: "inspector-list" },
+            items.map((r) =>
+              el("li", {}, [
+                el("button", {
+                  type: "button",
+                  className: "link-btn mono",
+                  textContent: `${r.id}: ${r.kind}`,
+                  onClick: () => selectResource({ type: "relation", id: r.id, data: r }),
+                }),
+                el("div", { className: "muted-small mono", textContent: `status: ${r.status}` }),
+              ])
+            )
+          ),
+        ])
+      );
+      dom.inspectorBody.replaceChildren(...cards);
+      return;
+    }
+
     if (sel.type === "correspondence") {
       const c = sel.data;
       cards.push(
@@ -597,6 +674,36 @@
       );
       dom.inspectorBody.replaceChildren(...cards);
       renderProvenanceSection(st.state_id, c.id, dom.inspectorBody);
+      return;
+    }
+
+    if (sel.type === "correspondence-group") {
+      const { source, target, items } = sel.data;
+      cards.push(
+        el("div", { className: "inspector-card" }, [
+          el("h3", { textContent: `${source.id} ↔ ${target.id}` }),
+          el("p", {
+            className: "muted-small",
+            textContent: `${items.length} correspondências registradas entre estas identidades:`,
+          }),
+          el(
+            "ul",
+            { className: "inspector-list" },
+            items.map((c) =>
+              el("li", {}, [
+                el("button", {
+                  type: "button",
+                  className: "link-btn mono",
+                  textContent: `${c.id}: ${c.kind}`,
+                  onClick: () => selectResource({ type: "correspondence", id: c.id, data: c }),
+                }),
+                el("div", { className: "muted-small mono", textContent: `status: ${c.status}` }),
+              ])
+            )
+          ),
+        ])
+      );
+      dom.inspectorBody.replaceChildren(...cards);
       return;
     }
 
@@ -711,24 +818,40 @@
   }
 
   async function setConstituentFilter(originSpaceId) {
-    appState.constituentFilterSpace = originSpaceId;
+    const epoch = guards.upstreamEpoch;
+    const seq = ++guards.constituentSeq;
+    const signal = nextSignal("constituentCtrl");
+
     if (!originSpaceId || !appState.activeState) {
+      appState.constituentFilterSpace = null;
       appState.constituentFilterIds = null;
       renderHeader();
       renderStage();
       return;
     }
     try {
-      const res = await Api.projectConstituent(appState.activeState.state_id, originSpaceId);
+      const res = await Api.projectConstituent(
+        appState.activeState.state_id,
+        originSpaceId,
+        { signal }
+      );
+      if (epoch !== guards.upstreamEpoch || seq !== guards.constituentSeq) return;
+      appState.constituentFilterSpace = originSpaceId;
       appState.constituentFilterIds = new Set(res.resource_ids || []);
       renderHeader();
       renderStage();
     } catch (err) {
+      if (isAbortError(err)) return;
+      if (epoch !== guards.upstreamEpoch || seq !== guards.constituentSeq) return;
       showNotice(`Falha ao projetar constituinte ${originSpaceId}: ${err.message}`, true);
     }
   }
 
   async function ensureCompareStates(leftId, rightId) {
+    const epoch = guards.upstreamEpoch;
+    const seq = ++guards.compareSeq;
+    const signal = nextSignal("compareCtrl");
+
     appState.uiState.compareLeftId = leftId;
     appState.uiState.compareRightId = rightId;
     renderStage();
@@ -737,24 +860,37 @@
       for (const id of [leftId, rightId]) {
         if (id && !appState.uiState.compareStates.has(id)) {
           fetches.push(
-            Api.getState(id).then((st) => {
-              appState.uiState.compareStates.set(id, st);
+            Api.getState(id, { signal }).then((st) => {
+              if (epoch === guards.upstreamEpoch) {
+                appState.uiState.compareStates.set(id, st);
+              }
             })
           );
         }
       }
       await Promise.all(fetches);
+      if (epoch !== guards.upstreamEpoch || seq !== guards.compareSeq) return;
       if (appState.activeTab === "compare") {
         renderStage();
       }
     } catch (err) {
+      if (isAbortError(err)) return;
+      if (epoch !== guards.upstreamEpoch || seq !== guards.compareSeq) return;
       showNotice(`Erro ao carregar estado para comparação: ${err.message}`, true);
     }
   }
 
   async function loadStateById(stateId) {
+    const epoch = guards.upstreamEpoch;
+    const seq = ++guards.stateSeq;
+    guards.constituentSeq += 1;
+    guards.provenanceSeq += 1;
+    abortFlows(["constituentCtrl", "provenanceCtrl"]);
+    const signal = nextSignal("stateCtrl");
+
     try {
-      const st = await Api.getState(stateId);
+      const st = await Api.getState(stateId, { signal });
+      if (epoch !== guards.upstreamEpoch || seq !== guards.stateSeq) return;
       appState.activeState = st;
       appState.selection = null;
       appState.constituentFilterSpace = null;
@@ -764,11 +900,21 @@
       renderStage();
       renderInspector();
     } catch (err) {
+      if (isAbortError(err)) return;
+      if (epoch !== guards.upstreamEpoch || seq !== guards.stateSeq) return;
       showNotice(`Erro ao carregar estado ${stateId}: ${err.message}`, true);
     }
   }
 
   async function selectSpace(spaceId) {
+    const epoch = guards.upstreamEpoch;
+    const seq = ++guards.spaceSeq;
+    guards.stateSeq += 1;
+    guards.constituentSeq += 1;
+    guards.provenanceSeq += 1;
+    abortFlows(["stateCtrl", "constituentCtrl", "provenanceCtrl"]);
+    const signal = nextSignal("spaceCtrl");
+
     appState.activeSpaceId = spaceId;
     const sp = appState.spaces.find((s) => s.space_id === spaceId);
     appState.activeHeadStateId = sp ? sp.head_state_id : null;
@@ -780,9 +926,10 @@
 
     try {
       const [st, trajRes] = await Promise.all([
-        Api.getSpaceState(spaceId),
-        Api.getTrajectory(spaceId),
+        Api.getSpaceState(spaceId, { signal }),
+        Api.getTrajectory(spaceId, { signal }),
       ]);
+      if (epoch !== guards.upstreamEpoch || seq !== guards.spaceSeq) return;
       appState.activeState = st;
       appState.trajectory = trajRes.trajectory || [];
       renderHeader();
@@ -790,20 +937,49 @@
       renderStage();
       renderInspector();
     } catch (err) {
+      if (isAbortError(err)) return;
+      if (epoch !== guards.upstreamEpoch || seq !== guards.spaceSeq) return;
       showNotice(`Erro ao abrir espaço ${spaceId}: ${err.message}`, true);
     }
   }
 
+  function syncImportPermissionUI(info) {
+    const canImport = Boolean(info && info.allow_import);
+    dom.importBundleInput.disabled = !canImport;
+    if (dom.importBundleLabel) {
+      dom.importBundleLabel.classList.toggle("disabled", !canImport);
+      dom.importBundleLabel.setAttribute("aria-disabled", canImport ? "false" : "true");
+      dom.importBundleLabel.title = canImport
+        ? "Importar SpaceBundle (.json)"
+        : "Importação desabilitada (reinicie o rrsw com --allow-import ou --allow-mutations)";
+    }
+  }
+
   async function refreshSpacesAndHealth() {
+    const epoch = ++guards.upstreamEpoch;
+    guards.spaceSeq += 1;
+    guards.stateSeq += 1;
+    guards.constituentSeq += 1;
+    guards.compareSeq += 1;
+    guards.provenanceSeq += 1;
+    abortFlows(["spaceCtrl", "stateCtrl", "constituentCtrl", "compareCtrl", "provenanceCtrl"]);
+    const signal = nextSignal("refreshCtrl");
+
     try {
-      const [info, health] = await Promise.all([Api.getWorkbenchInfo(), Api.getHealth()]);
+      const [info, health] = await Promise.all([
+        Api.getWorkbenchInfo({ signal }),
+        Api.getHealth({ signal }),
+      ]);
+      if (epoch !== guards.upstreamEpoch) return;
       appState.info = info;
       dom.upstreamInput.value = info.upstream_url;
       dom.adapterMode.textContent = `modo: ${info.mode}`;
       dom.workbenchVersion.textContent = `RRS-W v${info.version}`;
+      syncImportPermissionUI(info);
       setConnectionStatus(Boolean(health.ok), health.ok ? "Conectado" : "Instável");
 
-      const spacesRes = await Api.listSpaces();
+      const spacesRes = await Api.listSpaces({ signal });
+      if (epoch !== guards.upstreamEpoch) return;
       appState.spaces = spacesRes.spaces || [];
       renderSpacesList();
 
@@ -814,16 +990,22 @@
         await selectSpace(targetSpace);
       } else {
         appState.activeSpaceId = null;
+        appState.activeHeadStateId = null;
         appState.activeState = null;
         appState.trajectory = [];
+        appState.selection = null;
         renderHeader();
         renderRevisionBar();
         renderStage();
         renderInspector();
       }
+      return true;
     } catch (err) {
+      if (isAbortError(err)) return false;
+      if (epoch !== guards.upstreamEpoch) return false;
       setConnectionStatus(false, "Desconectado");
       showNotice(`Não foi possível conectar ao RRS-K: ${err.message}`, true);
+      return false;
     }
   }
 
@@ -837,9 +1019,21 @@
       appState.provenanceCache.clear();
       appState.uiState.compareStates.clear();
       appState.uiState.nodePositions.clear();
-      showNotice(`Conectado ao upstream ${url}`);
-      await refreshSpacesAndHealth();
+      appState.uiState.compareLeftId = "";
+      appState.uiState.compareRightId = "";
+      appState.activeSpaceId = null;
+      appState.activeHeadStateId = null;
+      appState.activeState = null;
+      appState.trajectory = [];
+      appState.selection = null;
+      appState.constituentFilterSpace = null;
+      appState.constituentFilterIds = null;
+      const refreshed = await refreshSpacesAndHealth();
+      if (refreshed) {
+        showNotice(`Conectado ao upstream ${url}`);
+      }
     } catch (err) {
+      dom.upstreamInput.value = appState.info?.upstream_url || "";
       showNotice(`Falha ao trocar upstream: ${err.message}`, true);
     }
   });
@@ -848,15 +1042,31 @@
 
   dom.verifyBtn.addEventListener("click", async () => {
     try {
-      const [verifyRes, migRes] = await Promise.all([Api.verifyStore(), Api.listMigrations()]);
+      const [verifyRes, migRes] = await Promise.all([
+        Api.verifyStore(),
+        Api.listMigrations().catch(() => ({ migrations: [] })),
+      ]);
       const summary = verifyRes.invariants?.summary || {};
       const rows = Object.entries(summary).map(([k, v]) =>
-        el("span", { className: `tag ${v ? "tag-b" : "tag-a"}`, textContent: `${k}: ${v ? "OK" : "FALHA"}` })
+        el("span", { className: `tag ${v ? "tag-b" : "tag-err"}`, textContent: `${k}: ${v ? "OK" : "FALHA"}` })
       );
-      openModal("Verificação do Store (RRS-K)", [
+
+      const violations = Array.isArray(verifyRes.invariants?.violations)
+        ? verifyRes.invariants.violations
+        : [];
+      const hasReplayInfo = Boolean(verifyRes.replay && typeof verifyRes.replay.deterministic_replay_ok === "boolean");
+      const replayOk = hasReplayInfo ? verifyRes.replay.deterministic_replay_ok : !verifyRes.error;
+      const topError = verifyRes.error || null;
+
+      const modalNodes = [
         el("div", { className: "kv-grid" }, [
           el("span", { className: "kv-key", textContent: "Status geral" }),
-          el("strong", { textContent: verifyRes.ok ? "Íntegro (OK)" : "Violações detectadas" }),
+          el("span", {}, [
+            el("strong", {
+              className: `tag ${verifyRes.ok ? "tag-b" : "tag-err"}`,
+              textContent: verifyRes.ok ? "Íntegro (OK)" : "Violações detectadas",
+            }),
+          ]),
           el("span", { className: "kv-key", textContent: "Store format" }),
           el("span", { className: "mono", textContent: verifyRes.store_format || "—" }),
           el("span", { className: "kv-key", textContent: "Digest scheme" }),
@@ -864,17 +1074,56 @@
           el("span", { className: "kv-key", textContent: "Replay" }),
           el("span", {
             className: "mono",
-            textContent: `${verifyRes.replay?.deterministic_replay_ok ? "OK" : "FALHA"} (${
-              verifyRes.replay?.transitions_replayed ?? 0
-            } transições)`,
+            textContent: hasReplayInfo
+              ? `${replayOk ? "OK" : "FALHA"} (${verifyRes.replay?.transitions_replayed ?? 0} transições)`
+              : "Não executado (falha na carga do store)",
           }),
           el("span", { className: "kv-key", textContent: "Migrações" }),
           el("span", { className: "mono", textContent: String((migRes.migrations || []).length) }),
         ]),
         el("div", { className: "pill-list" }, rows),
+      ];
+
+      if (violations.length > 0 || !replayOk || topError) {
+        const items = violations.map((v) => {
+          const code = v.code || v.invariant || "VIOLATION";
+          const resId = v.resource_id || v.state_id || v.space_id || "";
+          const msg = v.message || v.detail || JSON.stringify(v);
+          return el("li", {}, [
+            el("strong", { className: "mono", textContent: code }),
+            resId ? el("span", { className: "mono", textContent: ` (${resId})` }) : null,
+            ": ",
+            msg,
+          ]);
+        });
+        if (topError) {
+          items.push(
+            el("li", {}, [
+              el("strong", { className: "mono", textContent: topError.code || "VERIFY_ERROR" }),
+              `: ${topError.message || "Falha na verificação do store."}`,
+            ])
+          );
+        }
+        if (hasReplayInfo && !replayOk) {
+          items.push(
+            el("li", {}, [
+              el("strong", { className: "mono", textContent: "REPLAY_MISMATCH" }),
+              `: ${verifyRes.replay?.error || "Divergência detectada durante o replay determinístico."}`,
+            ])
+          );
+        }
+        modalNodes.push(
+          el("strong", { textContent: "Violações / Divergências detectadas" }),
+          el("ul", { className: "violation-list" }, items)
+        );
+      }
+
+      modalNodes.push(
         el("p", { className: "muted-small", textContent: verifyRes.verification_scope || "" }),
-        el("pre", { className: "pre-box", textContent: JSON.stringify(verifyRes, null, 2) }),
-      ]);
+        el("pre", { className: "pre-box", textContent: JSON.stringify(verifyRes, null, 2) })
+      );
+
+      openModal("Verificação do Store (RRS-K)", modalNodes);
     } catch (err) {
       showNotice(`Erro ao verificar store: ${err.message}`, true);
     }
@@ -899,27 +1148,88 @@
     }
   });
 
+  function countCollection(val) {
+    if (Array.isArray(val)) return String(val.length);
+    if (val && typeof val === "object") return String(Object.keys(val).length);
+    return "—";
+  }
+
   dom.importBundleInput.addEventListener("change", async () => {
     const file = dom.importBundleInput.files?.[0];
     dom.importBundleInput.value = "";
     if (!file) return;
+
+    let bundle = null;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text);
-      const bundle = parsed.result && parsed.result.format ? parsed.result : parsed;
-      const res = await Api.importSpaceBundle(bundle);
-      showNotice(
-        `SpaceBundle importado: ${res.root_space_id} (${res.applied_transitions} transições aplicadas)`
-      );
-      await refreshSpacesAndHealth();
+      bundle = parsed && parsed.result && parsed.result.format ? parsed.result : parsed;
+      if (!bundle || typeof bundle !== "object" || (!bundle.format && !bundle.root_space_id)) {
+        throw new Error("Arquivo JSON não possui estrutura reconhecida de SpaceBundle (format/root_space_id).");
+      }
     } catch (err) {
-      openModal("Resultado da Importação de SpaceBundle", [
-        el("p", {
-          textContent: `O RRS-K rejeitou a importação (${err.code || err.status || "erro"}):`,
-        }),
+      openModal("SpaceBundle inválido", [
+        el("p", { textContent: "Não foi possível ler o arquivo selecionado como SpaceBundle:" }),
         el("pre", { className: "pre-box", textContent: err.message }),
       ]);
+      return;
     }
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost btn-sm",
+      textContent: "Cancelar",
+      onClick: () => dom.modal.close(),
+    });
+    const confirmBtn = el("button", {
+      type: "button",
+      className: "btn btn-sm",
+      textContent: "Confirmar importação",
+      onClick: async () => {
+        confirmBtn.disabled = true;
+        cancelBtn.disabled = true;
+        try {
+          const res = await Api.importSpaceBundle(bundle);
+          dom.modal.close();
+          showNotice(
+            `SpaceBundle importado: ${res.root_space_id} (${res.applied_transitions} transições aplicadas)`
+          );
+          await refreshSpacesAndHealth();
+        } catch (err) {
+          openModal("Resultado da Importação de SpaceBundle", [
+            el("p", {
+              textContent: `O RRS-K rejeitou a importação (${err.code || err.status || "erro"}):`,
+            }),
+            el("pre", { className: "pre-box", textContent: err.message }),
+          ]);
+        }
+      },
+    });
+
+    openModal("Confirmar importação de SpaceBundle", [
+      el("p", {
+        textContent:
+          "Esta operação grava os estados e transições do bundle e altera o store do RRS-K conectado.",
+      }),
+      el("div", { className: "kv-grid" }, [
+        el("span", { className: "kv-key", textContent: "Arquivo" }),
+        el("span", { className: "mono", textContent: file.name || "bundle.json" }),
+        el("span", { className: "kv-key", textContent: "Espaço raiz" }),
+        el("span", { className: "mono", textContent: bundle.root_space_id || "—" }),
+        el("span", { className: "kv-key", textContent: "Formato" }),
+        el("span", { className: "mono", textContent: bundle.format || "—" }),
+        el("span", { className: "kv-key", textContent: "Espaços no bundle" }),
+        el("span", { className: "mono", textContent: countCollection(bundle.spaces) }),
+        el("span", { className: "kv-key", textContent: "Transições" }),
+        el("span", {
+          className: "mono",
+          textContent: countCollection(bundle.transitions || bundle.transition_log),
+        }),
+        el("span", { className: "kv-key", textContent: "Destino (RRS-K)" }),
+        el("span", { className: "mono", textContent: appState.info?.upstream_url || "—" }),
+      ]),
+      el("div", { className: "modal-actions" }, [cancelBtn, confirmBtn]),
+    ]);
   });
 
   dom.backToHeadBtn.addEventListener("click", () => {
@@ -968,4 +1278,3 @@
 
   refreshSpacesAndHealth();
 })();
-

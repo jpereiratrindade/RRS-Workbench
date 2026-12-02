@@ -16,18 +16,21 @@ namespace rrsw::server {
 struct ServerConfig {
     std::filesystem::path web_dir;
     http::ParsedUrl upstream;
+    bool allow_import{false};
     bool allow_mutations{false};
     bool allow_remote_upstream{false};
+    std::size_t max_body_bytes{http::kDefaultMaxHttpBodyBytes};
     std::string version{"0.1.0"};
 };
 
-/// Routes static assets, /workbench/* controls, and read-first /api/* proxy calls.
+/// Routes static assets, /workbench/* controls, and read-only/read+import/read-write /api/* proxy calls.
 class WorkbenchRouter {
 public:
     WorkbenchRouter(ServerConfig config, std::shared_ptr<upstream::UpstreamClient> upstream_client);
 
     [[nodiscard]] http::HttpResponse handle(const http::HttpRequest& req);
     [[nodiscard]] http::ParsedUrl current_upstream() const;
+    [[nodiscard]] std::size_t max_body_bytes() const noexcept { return config_.max_body_bytes; }
 
 private:
     [[nodiscard]] http::HttpResponse build_info_response(const http::ParsedUrl& upstream) const;
@@ -40,9 +43,11 @@ private:
     mutable std::mutex mu_;
 };
 
-/// Minimal single-threaded POSIX TCP server for the RRS-Workbench local adapter.
+/// Minimal multi-connection POSIX TCP server for the RRS-Workbench local adapter.
 class WorkbenchServer {
 public:
+    static constexpr int kMaxConcurrentConnections = 32;
+
     WorkbenchServer(ServerConfig config, std::shared_ptr<upstream::UpstreamClient> upstream_client);
     ~WorkbenchServer();
 
@@ -58,10 +63,13 @@ public:
     [[nodiscard]] std::uint16_t port() const noexcept { return bound_port_; }
 
 private:
+    void handle_client(int client_fd);
+
     WorkbenchRouter router_;
     int listen_fd_{-1};
     std::uint16_t bound_port_{0};
     std::atomic<bool> stop_requested_{false};
+    std::atomic<int> active_connections_{0};
 };
 
 }  // namespace rrsw::server

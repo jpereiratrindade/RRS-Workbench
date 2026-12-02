@@ -123,13 +123,13 @@ http::HttpResponse TcpUpstreamClient::forward(
             break;
         }
         raw.append(buf.data(), static_cast<std::size_t>(n));
-        if (raw.size() > http::kMaxHttpBodyBytes + 64u * 1024u) {
+        if (raw.size() > max_body_bytes_ + 64u * 1024u) {
             return http::json_error_response(
                 502, "Bad Gateway", "UPSTREAM_RESPONSE_TOO_LARGE", "RRS-K response exceeded size limit");
         }
     }
 
-    auto parsed = http::parse_http_response(raw);
+    auto parsed = http::parse_http_response(raw, max_body_bytes_);
     if (!parsed) {
         return http::json_error_response(
             502, "Bad Gateway", "UPSTREAM_INVALID_RESPONSE", parsed.error());

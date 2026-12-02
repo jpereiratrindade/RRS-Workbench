@@ -7,11 +7,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include <cassert>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -47,6 +47,12 @@ public:
         {{"Content-Type", "application/json; charset=utf-8"}},
         "{\"ok\":true,\"mock\":true}\n",
     };
+    rrsw::http::HttpResponse health_response{
+        200,
+        "OK",
+        {{"Content-Type", "application/json; charset=utf-8"}},
+        "{\"contract\":\"rrsk/0.1\",\"ok\":true,\"status\":\"healthy\"}\n",
+    };
 
     rrsw::http::HttpResponse forward(
         const rrsw::http::ParsedUrl& target,
@@ -61,6 +67,9 @@ public:
             std::string(content_type),
             std::string(body),
         });
+        if (method == "GET" && upstream_path == "/health") {
+            return health_response;
+        }
         return next_response;
     }
 };
@@ -120,11 +129,12 @@ void test_static_path_resolution() {
     require(!missing.has_value() && missing.error() == 404, "missing asset returns 404");
 }
 
-void test_router_read_first_and_upstream_controls() {
+void test_router_modes_upstream_probe_and_security() {
     auto mock = std::make_shared<MockUpstreamClient>();
     rrsw::server::ServerConfig cfg{
         .web_dir = std::filesystem::path(RRSW_WEB_DIR),
         .upstream = rrsw::http::parse_http_url("http://127.0.0.1:8080").value(),
+        .allow_import = false,
         .allow_mutations = false,
         .allow_remote_upstream = false,
         .version = "0.1.0",
@@ -132,44 +142,82 @@ void test_router_read_first_and_upstream_controls() {
 
     rrsw::server::WorkbenchRouter router(cfg, mock);
 
-    // /workbench/info
+    // /workbench/info reports strict read-only by default
     auto info_resp = router.handle(rrsw::http::HttpRequest{"GET", "/workbench/info", {}, ""});
     require(info_resp.status == 200, "GET /workbench/info returns 200");
-    require(info_resp.body.find("\"mode\":\"read-first\"") != std::string::npos, "info reports read-first");
+    require(info_resp.body.find("\"mode\":\"read-only\"") != std::string::npos, "info reports read-only");
+    require(info_resp.body.find("\"allow_import\":false") != std::string::npos, "info reports allow_import=false");
 
-    // Static asset
+    // Static asset includes CSP and nosniff
     auto index_resp = router.handle(rrsw::http::HttpRequest{"GET", "/", {}, ""});
     require(index_resp.status == 200, "GET / returns 200");
     require(index_resp.body.find("RRS-Workbench") != std::string::npos, "index.html served");
+    require(index_resp.headers.contains("Content-Security-Policy"), "CSP header present");
+    require(index_resp.headers.contains("X-Content-Type-Options"), "nosniff header present");
 
     // GET /api/* allowed and prefix stripped
     auto spaces_resp = router.handle(rrsw::http::HttpRequest{"GET", "/api/v0.1/spaces?x=1", {}, ""});
     require(spaces_resp.status == 200, "GET /api/v0.1/spaces proxied");
     require(mock->calls.size() == 1 && mock->calls[0].path == "/v0.1/spaces?x=1", "prefix /api stripped");
 
-    // POST /api/v0.1/bundles/import allowed even in read-first mode
+    // POST /api/v0.1/bundles/import is blocked in strict read-only mode
+    auto blocked_import = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/api/v0.1/bundles/import",
+        {{"content-type", "application/json"}},
+        "{\"bundle\":{}}"});
+    require(blocked_import.status == 405, "bundles/import blocked with 405 in read-only mode");
+    require(mock->calls.size() == 1, "blocked import did not hit upstream");
+
+    // allow_import=true permits bundles/import while still blocking other mutations
+    cfg.allow_import = true;
+    rrsw::server::WorkbenchRouter import_router(cfg, mock);
+    auto import_info = import_router.handle(rrsw::http::HttpRequest{"GET", "/workbench/info", {}, ""});
+    require(import_info.body.find("\"mode\":\"read+import\"") != std::string::npos, "info reports read+import");
+    require(import_info.body.find("\"allow_import\":true") != std::string::npos, "info reports allow_import=true");
+
     mock->next_response = {
         409,
         "Conflict",
         {{"Content-Type", "application/json; charset=utf-8"}},
         "{\"ok\":false,\"error\":{\"code\":\"MIGRATION_REQUIRED\"}}\n",
     };
-    auto import_resp = router.handle(rrsw::http::HttpRequest{
+    auto import_resp = import_router.handle(rrsw::http::HttpRequest{
         "POST",
         "/api/v0.1/bundles/import",
         {{"content-type", "application/json"}},
         "{\"bundle\":{}}"});
     require(import_resp.status == 409, "upstream 409 status preserved on bundles/import");
-    require(mock->calls.size() == 2, "bundles/import forwarded in read-first mode");
+    require(mock->calls.size() == 2, "bundles/import forwarded in read+import mode");
 
-    // Other POST mutations blocked in read-first mode
-    auto blocked_post = router.handle(rrsw::http::HttpRequest{
+    auto blocked_post = import_router.handle(rrsw::http::HttpRequest{
         "POST",
         "/api/v0.1/spaces",
         {{"content-type", "application/json"}},
         "{\"space_id\":\"x\"}"});
-    require(blocked_post.status == 405, "POST /api/v0.1/spaces blocked with 405 in read-first");
-    require(mock->calls.size() == 2, "blocked mutation did not hit upstream");
+    require(blocked_post.status == 405, "POST /api/v0.1/spaces blocked with 405 in read+import");
+
+    // CSRF / Origin / Content-Type protections on mutating routes
+    auto cross_site = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/workbench/upstream",
+        {{"sec-fetch-site", "cross-site"}, {"content-type", "application/json"}},
+        "{\"upstream\":\"http://127.0.0.1:8099\"}"});
+    require(cross_site.status == 403, "Sec-Fetch-Site: cross-site rejected with 403");
+
+    auto bad_origin = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/workbench/upstream",
+        {{"host", "127.0.0.1:8090"}, {"origin", "http://evil.example:8090"}, {"content-type", "application/json"}},
+        "{\"upstream\":\"http://127.0.0.1:8099\"}"});
+    require(bad_origin.status == 403, "mismatched Origin rejected with 403");
+
+    auto wrong_ct = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/workbench/upstream",
+        {{"content-type", "text/plain"}},
+        "{\"upstream\":\"http://127.0.0.1:8099\"}"});
+    require(wrong_ct.status == 415, "non-JSON Content-Type rejected with 415");
 
     // Upstream update rejects remote host by default
     auto bad_up = router.handle(rrsw::http::HttpRequest{
@@ -179,18 +227,53 @@ void test_router_read_first_and_upstream_controls() {
         "{\"upstream\":\"http://10.0.0.5:8080\"}"});
     require(bad_up.status == 403, "remote upstream rejected");
 
-    // Upstream update accepts loopback host
-    auto good_up = router.handle(rrsw::http::HttpRequest{
+    // Upstream probe failure (502) preserves previous upstream
+    mock->health_response = {502, "Bad Gateway", {{"Content-Type", "application/json"}}, "{\"ok\":false}\n"};
+    auto unreachable_up = router.handle(rrsw::http::HttpRequest{
         "POST",
         "/workbench/upstream",
         {{"content-type", "application/json"}},
+        "{\"upstream\":\"http://localhost:18081\"}"});
+    require(unreachable_up.status == 502, "unreachable upstream rejected with 502");
+    require(router.current_upstream().port == 8080, "previous upstream preserved after 502 probe");
+
+    // Upstream probe incompatible contract (422) preserves previous upstream
+    mock->health_response = {200, "OK", {{"Content-Type", "application/json"}}, "{\"ok\":true,\"service\":\"other\"}\n"};
+    auto incompatible_up = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/workbench/upstream",
+        {{"content-type", "application/json"}},
+        "{\"upstream\":\"http://localhost:18082\"}"});
+    require(incompatible_up.status == 422, "incompatible upstream rejected with 422");
+    require(router.current_upstream().port == 8080, "previous upstream preserved after 422 probe");
+
+    // Valid upstream probe succeeds and allows loopback Origin equivalence
+    mock->health_response = {
+        200,
+        "OK",
+        {{"Content-Type", "application/json"}},
+        "{\"contract\":\"rrsk/0.1\",\"ok\":true,\"status\":\"healthy\"}\n",
+    };
+    auto good_up = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/workbench/upstream",
+        {{"host", "127.0.0.1:8090"},
+         {"origin", "http://localhost:8090"},
+         {"content-type", "application/json"}},
         "{\"upstream\":\"http://localhost:18080\"}"});
-    require(good_up.status == 200, "loopback upstream accepted");
+    require(good_up.status == 200, "loopback upstream with valid contract accepted");
     require(router.current_upstream().port == 18080, "upstream port updated");
 
-    // allow_mutations = true permits POST /api/v0.1/spaces
+    // allow_mutations = true requires JSON content-type and permits POST /api/v0.1/spaces
     cfg.allow_mutations = true;
     rrsw::server::WorkbenchRouter rw_router(cfg, mock);
+    auto non_json_mut = rw_router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/api/v0.1/spaces",
+        {{"content-type", "text/plain"}},
+        "{}"});
+    require(non_json_mut.status == 415, "non-JSON mutation rejected with 415");
+
     mock->next_response = {201, "Created", {{"Content-Type", "application/json"}}, "{\"ok\":true}\n"};
     auto allowed_post = rw_router.handle(rrsw::http::HttpRequest{
         "POST",
@@ -200,8 +283,8 @@ void test_router_read_first_and_upstream_controls() {
     require(allowed_post.status == 201, "POST /api/v0.1/spaces allowed when allow_mutations=true");
 }
 
-void test_tcp_loopback_end_to_end() {
-    // 1) Spin up tiny fake upstream HTTP server on ephemeral port 0
+void test_tcp_loopback_concurrency_and_body_limit() {
+    // 1) Spin up tiny fake upstream HTTP server handling 2 sequential/concurrent connections
     const int up_fd = ::socket(AF_INET, SOCK_STREAM, 0);
     require(up_fd >= 0, "upstream mock socket failed");
     const int opt = 1;
@@ -212,7 +295,7 @@ void test_tcp_loopback_end_to_end() {
     addr.sin_port = htons(0);
     require(::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr) == 1, "inet_pton upstream");
     require(::bind(up_fd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0, "bind upstream");
-    require(::listen(up_fd, 4) == 0, "listen upstream");
+    require(::listen(up_fd, 8) == 0, "listen upstream");
 
     sockaddr_in bound{};
     socklen_t len = sizeof(bound);
@@ -220,8 +303,9 @@ void test_tcp_loopback_end_to_end() {
     const std::uint16_t up_port = ntohs(bound.sin_port);
 
     std::thread up_thread([up_fd]() {
-        const int cfd = ::accept(up_fd, nullptr, nullptr);
-        if (cfd >= 0) {
+        for (int i = 0; i < 2; ++i) {
+            const int cfd = ::accept(up_fd, nullptr, nullptr);
+            if (cfd < 0) break;
             auto req = rrsw::http::read_http_request(cfd);
             rrsw::http::HttpResponse resp;
             if (req && req->target == "/v0.1/spaces") {
@@ -239,26 +323,51 @@ void test_tcp_loopback_end_to_end() {
         ::close(up_fd);
     });
 
-    // 2) Start real WorkbenchServer using TcpUpstreamClient on ephemeral port 0
+    // 2) Start real WorkbenchServer with max_body_bytes = 256
     rrsw::server::ServerConfig cfg{
         .web_dir = std::filesystem::path(RRSW_WEB_DIR),
         .upstream = rrsw::http::parse_http_url(std::format("http://127.0.0.1:{}", up_port)).value(),
+        .allow_import = true,
         .allow_mutations = false,
         .allow_remote_upstream = false,
+        .max_body_bytes = 256,
         .version = "0.1.0",
     };
-    rrsw::server::WorkbenchServer server(cfg, std::make_shared<rrsw::upstream::TcpUpstreamClient>());
+    rrsw::server::WorkbenchServer server(cfg, std::make_shared<rrsw::upstream::TcpUpstreamClient>(256));
     const auto wb_port = server.start("127.0.0.1", 0);
     require(wb_port.has_value() && *wb_port > 0, "WorkbenchServer bound ephemeral port");
 
     std::thread srv_thread([&server]() { server.serve_loop(); });
 
-    const auto raw_resp = tcp_http_roundtrip(
-        *wb_port, "GET /api/v0.1/spaces HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
-    const auto parsed = rrsw::http::parse_http_response(raw_resp);
-    require(parsed.has_value(), "parsed WorkbenchServer response");
-    require(parsed->status == 200, "end-to-end GET /api/v0.1/spaces returned 200");
-    require(parsed->body.find("\"list_spaces\"") != std::string::npos, "upstream payload preserved");
+    // Oversized body hits configured max_body_bytes (413)
+    const std::string big_body(512, 'a');
+    const auto big_req = std::format(
+        "POST /workbench/upstream HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        big_body.size(),
+        big_body);
+    const auto big_resp = rrsw::http::parse_http_response(tcp_http_roundtrip(*wb_port, big_req));
+    require(big_resp.has_value() && big_resp->status == 413, "oversized body returns 413");
+
+    // 2 concurrent GET /api/v0.1/spaces requests
+    std::string r1;
+    std::string r2;
+    std::thread c1([&]() {
+        r1 = tcp_http_roundtrip(
+            *wb_port, "GET /api/v0.1/spaces HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    });
+    std::thread c2([&]() {
+        r2 = tcp_http_roundtrip(
+            *wb_port, "GET /api/v0.1/spaces HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    });
+    c1.join();
+    c2.join();
+
+    const auto p1 = rrsw::http::parse_http_response(r1);
+    const auto p2 = rrsw::http::parse_http_response(r2);
+    require(p1.has_value() && p1->status == 200 && p1->body.find("\"list_spaces\"") != std::string::npos,
+            "concurrent request 1 succeeded");
+    require(p2.has_value() && p2->status == 200 && p2->body.find("\"list_spaces\"") != std::string::npos,
+            "concurrent request 2 succeeded");
 
     server.request_stop();
     srv_thread.join();
@@ -275,9 +384,8 @@ void test_tcp_loopback_end_to_end() {
 int main() {
     test_url_and_loopback();
     test_static_path_resolution();
-    test_router_read_first_and_upstream_controls();
-    test_tcp_loopback_end_to_end();
+    test_router_modes_upstream_probe_and_security();
+    test_tcp_loopback_concurrency_and_body_limit();
     std::cout << "All rrsw_tests passed.\n";
     return 0;
 }
-

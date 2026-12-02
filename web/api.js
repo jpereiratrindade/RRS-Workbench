@@ -1,13 +1,27 @@
 (() => {
   "use strict";
 
+  function isStructuredVerifyReport(payload) {
+    return (
+      payload &&
+      typeof payload === "object" &&
+      typeof payload.ok === "boolean" &&
+      Boolean(
+        payload.invariants ||
+          payload.replay ||
+          (payload.error && payload.error.code === "INVARIANT_VIOLATION")
+      )
+    );
+  }
+
   async function requestJson(url, options = {}) {
+    const { allowStructuredStatus, ...fetchOpts } = options;
     const resp = await fetch(url, {
       cache: "no-store",
-      ...options,
+      ...fetchOpts,
       headers: {
         Accept: "application/json",
-        ...(options.headers || {}),
+        ...(fetchOpts.headers || {}),
       },
     });
 
@@ -20,6 +34,14 @@
       err.status = resp.status;
       err.code = "INVALID_JSON";
       throw err;
+    }
+
+    if (
+      Array.isArray(allowStructuredStatus) &&
+      allowStructuredStatus.includes(resp.status) &&
+      isStructuredVerifyReport(payload)
+    ) {
+      return { ...payload, _httpStatus: resp.status };
     }
 
     if (!resp.ok || payload.ok === false) {
@@ -35,17 +57,18 @@
     return payload;
   }
 
-  async function contractGet(path) {
-    const payload = await requestJson(`/api${path}`);
+  async function contractGet(path, opts = {}) {
+    const payload = await requestJson(`/api${path}`, opts);
     return payload && Object.prototype.hasOwnProperty.call(payload, "result")
       ? payload.result
       : payload;
   }
 
-  async function contractPost(path, bodyObj) {
+  async function contractPost(path, bodyObj, opts = {}) {
     const payload = await requestJson(`/api${path}`, {
+      ...opts,
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
       body: JSON.stringify(bodyObj),
     });
     return payload && Object.prototype.hasOwnProperty.call(payload, "result")
@@ -54,53 +77,58 @@
   }
 
   window.RRSWApi = {
-    getWorkbenchInfo() {
-      return requestJson("/workbench/info");
+    getWorkbenchInfo(opts = {}) {
+      return requestJson("/workbench/info", opts);
     },
-    setUpstream(upstreamUrl) {
+    setUpstream(upstreamUrl, opts = {}) {
       return requestJson("/workbench/upstream", {
+        ...opts,
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
         body: JSON.stringify({ upstream: upstreamUrl }),
       });
     },
-    getHealth() {
-      return requestJson("/api/health");
+    getHealth(opts = {}) {
+      return requestJson("/api/health", opts);
     },
-    verifyStore() {
-      return requestJson("/api/v0.1/verify");
+    verifyStore(opts = {}) {
+      return requestJson("/api/v0.1/verify", {
+        ...opts,
+        allowStructuredStatus: [422],
+      });
     },
-    listMigrations() {
-      return contractGet("/v0.1/migrations");
+    listMigrations(opts = {}) {
+      return contractGet("/v0.1/migrations", opts);
     },
-    listSpaces() {
-      return contractGet("/v0.1/spaces");
+    listSpaces(opts = {}) {
+      return contractGet("/v0.1/spaces", opts);
     },
-    getSpaceState(spaceId) {
-      return contractGet(`/v0.1/spaces/${encodeURIComponent(spaceId)}`);
+    getSpaceState(spaceId, opts = {}) {
+      return contractGet(`/v0.1/spaces/${encodeURIComponent(spaceId)}`, opts);
     },
-    getState(stateId) {
-      return contractGet(`/v0.1/states/${encodeURIComponent(stateId)}`);
+    getState(stateId, opts = {}) {
+      return contractGet(`/v0.1/states/${encodeURIComponent(stateId)}`, opts);
     },
-    getTrajectory(spaceId) {
-      return contractGet(`/v0.1/spaces/${encodeURIComponent(spaceId)}/trajectory`);
+    getTrajectory(spaceId, opts = {}) {
+      return contractGet(`/v0.1/spaces/${encodeURIComponent(spaceId)}/trajectory`, opts);
     },
-    traceProvenance(stateId, resourceId) {
+    traceProvenance(stateId, resourceId, opts = {}) {
       return contractGet(
-        `/v0.1/states/${encodeURIComponent(stateId)}/provenance/${encodeURIComponent(resourceId)}`
+        `/v0.1/states/${encodeURIComponent(stateId)}/provenance/${encodeURIComponent(resourceId)}`,
+        opts
       );
     },
-    projectConstituent(composedStateId, originSpaceId) {
+    projectConstituent(composedStateId, originSpaceId, opts = {}) {
       return contractGet(
-        `/v0.1/states/${encodeURIComponent(composedStateId)}/constituents/${encodeURIComponent(originSpaceId)}`
+        `/v0.1/states/${encodeURIComponent(composedStateId)}/constituents/${encodeURIComponent(originSpaceId)}`,
+        opts
       );
     },
-    exportSpaceBundle(spaceId) {
-      return contractGet(`/v0.1/spaces/${encodeURIComponent(spaceId)}/bundle`);
+    exportSpaceBundle(spaceId, opts = {}) {
+      return contractGet(`/v0.1/spaces/${encodeURIComponent(spaceId)}/bundle`, opts);
     },
-    importSpaceBundle(bundle) {
-      return contractPost("/v0.1/bundles/import", { bundle });
+    importSpaceBundle(bundle, opts = {}) {
+      return contractPost("/v0.1/bundles/import", { bundle }, opts);
     },
   };
 })();
-

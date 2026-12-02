@@ -10,7 +10,8 @@
 
 namespace rrsw::http {
 
-inline constexpr std::size_t kMaxHttpBodyBytes = 16u * 1024u * 1024u;
+inline constexpr std::size_t kDefaultMaxHttpBodyBytes = 16u * 1024u * 1024u;
+inline constexpr std::size_t kMaxHttpBodyBytes = kDefaultMaxHttpBodyBytes;
 
 struct HttpRequest {
     std::string method;
