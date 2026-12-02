@@ -1569,14 +1569,36 @@
     } catch (err) {
       await refreshRequests();
       const failedOp = err.payload?.failed_op_index;
-      openModal("Falha na incorporação da análise", [
+      const diag = err.payload?.diagnostics || null;
+      const nodes = [
         el("p", {
-          textContent: `O RRS-K rejeitou a constituição (${err.code || err.status || "erro"})${
-            typeof failedOp === "number" && failedOp >= 0 ? ` na operação #${failedOp}` : ""
-          }. Nenhuma alteração parcial foi aplicada ao store vivo.`,
+          textContent: `O RRS-K/staging rejeitou a constituição (${err.code || err.status || "erro"}${
+            diag?.failed_stage ? ` na etapa '${diag.failed_stage}'` : ""
+          }${
+            typeof failedOp === "number" && failedOp >= 0 ? `, operação #${failedOp}` : ""
+          }). Nenhuma alteração parcial foi aplicada ao store vivo.`,
         }),
-        el("pre", { className: "pre-box", textContent: err.message }),
-      ]);
+        el("pre", {
+          className: "pre-box",
+          textContent: err.message || JSON.stringify(err.payload || {}, null, 2),
+        }),
+      ];
+      if (diag) {
+        nodes.push(
+          el("strong", { textContent: "Diagnóstico de execução / staging" }),
+          el("pre", { className: "pre-box", textContent: JSON.stringify(diag, null, 2) })
+        );
+      }
+      if (err.payload?.rrsk_response) {
+        nodes.push(
+          el("strong", { textContent: "Resposta do kernel" }),
+          el("pre", {
+            className: "pre-box",
+            textContent: JSON.stringify(err.payload.rrsk_response, null, 2),
+          })
+        );
+      }
+      openModal("Falha na incorporação da análise", nodes);
     }
   }
 

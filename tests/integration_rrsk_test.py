@@ -26,7 +26,7 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def http_json(url: str, method: str = "GET", payload: dict | None = None) -> tuple[int, dict]:
+def http_json(url: str, method: str = "GET", payload: dict | None = None, timeout: int = 60) -> tuple[int, dict]:
     data = None
     headers = {"Accept": "application/json"}
     if payload is not None:
@@ -34,7 +34,7 @@ def http_json(url: str, method: str = "GET", payload: dict | None = None) -> tup
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
             return resp.status, json.loads(raw)
     except urllib.error.HTTPError as err:
@@ -833,6 +833,8 @@ def main() -> int:
                 payload={"authorized_by": "Pesquisador M4", "confirm": True},
             )
             assert st_fi == 422 and res_fi["partial_live_mutation"] is False, (st_fi, res_fi)
+            assert "diagnostics" in res_fi and res_fi["diagnostics"]["failed_stage"] == "exec", res_fi
+            assert res_fi["diagnostics"]["op_count"] > 0 and res_fi["diagnostics"]["exec_ms"] >= 0
             st_sp_chk, _ = http_json(f"{base_res}/api/v0.1/spaces/{bad_env_space}")
             assert st_sp_chk == 404, "Failed research staging left zero partial spaces in live RRS-K"
             st, verify_after_rf = http_json(f"{base_res}/api/v0.1/verify")
@@ -866,6 +868,138 @@ def main() -> int:
             assert st_z2 == 200
             zf2 = zipfile.ZipFile(io.BytesIO(z2_bytes))
             assert any(n.startswith("analises_anteriores/") and n.endswith(".json") for n in zf2.namelist()), zf2.namelist()
+
+            # 8) Regression test at real analytical complexity (18 assertions, 3 findings, 9 relations, 10 questions, 9 limitations)
+            req_heavy = create_and_check_zip("collective", [rec_a, rec_b])
+            quotes_a = [
+                ("Em 2018 a pastagem estava degradada e a água escorria rápido na chuva forte.", 1),
+                ("A gente mudou o manejo quando começou a trabalhar com cobertura verde e curvas de nível.", 1),
+                ("Teve alguma resistência ou dúvida no começo?", 1),
+                ("O vizinho achou estranho deixar palha no chão", 1),
+                ("em 2020 a gente mudou o manejo também no talhão alto", 1),
+                ("a umidade segurou melhor no verão seco.", 1),
+                ("Acho que a chuva também ajudou em 2021", 1),
+                ("embora não dê para separar quanto foi da chuva e quanto foi da palhada sem medir direito.", 1),
+                ("cobertura verde e curvas de nível", 1),
+            ]
+            quotes_b = [
+                ("O senhor acompanhou o mesmo processo descrito na fazenda vizinha?", 1),
+                ("eu lembro que lá no Vale Verde a mudança forte veio só em 2019", 1),
+                ("quando compraram o rolo-faca", 1),
+                ("e não em 2018 como o pessoal comenta.", 1),
+                ("E aqui na Serra Clara, houve mudança parecida?", 1),
+                ("Aqui a gente adotou plantio direto em parte da área", 1),
+                ("aumentou a matéria orgânica aparente", 1),
+                ("o rendimento variou bastante entre os anos", 1),
+                ("ainda faltam dados de análise laboratorial.", 1),
+            ]
+            heavy_assertions = []
+            for idx in range(18):
+                use_a = (idx % 2 == 0)
+                q_a, o_a = quotes_a[idx % len(quotes_a)]
+                q_b, o_b = quotes_b[idx % len(quotes_b)]
+                evs = [
+                    {"record_id": rec_a, "sha256": syn_a_sha, "quote": q_a, "occurrence": o_a},
+                    {"record_id": rec_b, "sha256": syn_b_sha, "quote": q_b, "occurrence": o_b},
+                ] if idx % 3 == 0 else [
+                    {"record_id": rec_a if use_a else rec_b, "sha256": syn_a_sha if use_a else syn_b_sha, "quote": q_a if use_a else q_b, "occurrence": o_a if use_a else o_b}
+                ]
+                heavy_assertions.append({
+                    "id": f"ha_{idx+1:02d}",
+                    "kind": ["event", "condition", "observed_state", "process", "decision", "practice"][idx % 6],
+                    "epistemic_class": ["explicit_report", "narrator_perception", "analytical_inference", "hypothesis", "divergence"][idx % 5],
+                    "content": f"Afirmação sintética complexa #{idx+1} descrevendo dinâmica socioecológica distinta entre manejo, cobertura do solo e temporalidade ({idx*17+2018}).",
+                    "temporality": f"ciclo_{idx+1}",
+                    "notes": f"Nota metodológica distinta #{idx+1}",
+                    "subjects": [f"sujeito_{idx+1}"],
+                    "objects": [f"objeto_{idx+1}"],
+                    "evidences": evs,
+                })
+            heavy_findings = []
+            for fidx in range(3):
+                heavy_findings.append({
+                    "id": f"hf_{fidx+1:02d}",
+                    "title": f"Achado sintético #{fidx+1} com preenchimento completo ACTR/Eureka",
+                    "kind": ["transformation", "eureka", "actr_candidate"][fidx],
+                    "antecedent_state": f"Estado antecedente detalhado #{fidx+1}",
+                    "process": f"Processo de mudança #{fidx+1}",
+                    "resulting_state": f"Estado resultante observado #{fidx+1}",
+                    "conditions": f"Condicionantes #{fidx+1}",
+                    "triggers": f"Desencadeadores #{fidx+1}",
+                    "mechanisms": f"Mecanismos #{fidx+1}",
+                    "alternative_explanations": f"Explicações alternativas #{fidx+1}",
+                    "support_summary": f"Síntese do suporte #{fidx+1}",
+                    "gaps": f"Lacunas empíricas #{fidx+1}",
+                    "assertion_ids": [f"ha_{fidx*2+1:02d}", f"ha_{fidx*2+2:02d}"],
+                })
+            heavy_relations = []
+            for ridx in range(9):
+                q_a, o_a = quotes_a[ridx]
+                heavy_relations.append({
+                    "id": f"hr_{ridx+1:02d}",
+                    "kind": f"rel_tipo_{(ridx % 3) + 1}",
+                    "source_id": f"ha_{ridx+1:02d}",
+                    "target_id": f"ha_{(ridx+1)%18+1:02d}",
+                    "origin": "explicit" if ridx % 2 == 0 else "inferred",
+                    "notes": f"Relação sintética #{ridx+1}",
+                    "evidences": [{"record_id": rec_a, "sha256": syn_a_sha, "quote": q_a, "occurrence": o_a}],
+                })
+            heavy_questions = [
+                {
+                    "id": f"hq_{qidx+1:02d}",
+                    "question": f"Questão investigativa em aberto #{qidx+1} sobre medição e causalidade?",
+                    "rationale": f"Justificativa #{qidx+1}",
+                    "related_ids": [f"ha_{(qidx%18)+1:02d}"],
+                }
+                for qidx in range(10)
+            ]
+            heavy_limitations = [
+                {"id": f"hl_{lidx+1:02d}", "description": f"Limitação metodológica sintética #{lidx+1}.", "scope": "Escopo"}
+                for lidx in range(9)
+            ]
+            heavy_doc = {
+                "protocol": "rrsw-analysis/0.1",
+                "request_id": req_heavy["request_id"],
+                "response_id": "resp-heavy-syn-001",
+                "manifest_sha256": req_heavy["manifest_sha256"],
+                "mode": "collective",
+                "elaborator": {"name": "SinteticoHeavyAgent", "model": "stress-test"},
+                "sources": [
+                    {"record_id": rec_a, "sha256": syn_a_sha},
+                    {"record_id": rec_b, "sha256": syn_b_sha},
+                ],
+                "coverage": [
+                    {"record_id": rec_a, "status": "analyzed"},
+                    {"record_id": rec_b, "status": "analyzed"},
+                ],
+                "assertions": heavy_assertions,
+                "findings": heavy_findings,
+                "relations": heavy_relations,
+                "open_questions": heavy_questions,
+                "limitations": heavy_limitations,
+            }
+            st_vh, res_vh = submit_resp(req_heavy, "analise_heavy.json", json.dumps(heavy_doc, ensure_ascii=False))
+            assert st_vh == 201 and res_vh["ok"] is True, (st_vh, res_vh)
+            inc_heavy = inc_resp(req_heavy, "resp-heavy-syn-001")
+            an_heavy_sp = inc_heavy["incorporated_space_id"]
+
+            # Verify authorized_ops.json created cleanly & investigate recovers 100% of fields
+            auth_ops_path = os.path.join(
+                ingest_res_dir, "requests", req_heavy["request_id"], "responses", "resp-heavy-syn-001", "authorized_ops.json"
+            )
+            assert os.path.exists(auth_ops_path), "authorized_ops.json must be preserved on disk"
+
+            st_ih, inv_heavy = http_json(f"{base_res}/workbench/investigate/{an_heavy_sp}")
+            assert st_ih == 200 and inv_heavy["ok"] is True, (st_ih, inv_heavy)
+            assert len(inv_heavy["assertions"]) == 18, len(inv_heavy["assertions"])
+            assert len(inv_heavy["findings"]) == 3, len(inv_heavy["findings"])
+            assert len(inv_heavy["open_questions"]) == 10, len(inv_heavy["open_questions"])
+            assert len(inv_heavy["limitations"]) == 9, len(inv_heavy["limitations"])
+            assert len(inv_heavy["relations"]) == 9 + 6, len(inv_heavy["relations"])
+            assert all(f["antecedent_state"] and f["gaps"] for f in inv_heavy["findings"]), inv_heavy["findings"]
+
+            st_vh_live, verify_heavy = http_json(f"{base_res}/api/v0.1/verify")
+            assert st_vh_live == 200 and verify_heavy["ok"] is True, verify_heavy
 
         print("All rrsw_integration_rrsk tests passed.")
         return 0

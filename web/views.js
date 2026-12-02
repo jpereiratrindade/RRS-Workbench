@@ -63,6 +63,11 @@
       const hit = active.find((d) => d.dimension === dim && d.value);
       if (hit) return truncate(hit.value, 44);
     }
+    const identObj = (state.identities || []).find((i) => i.id === identityId);
+    const metaLabel = identObj?.metadata?.label || identObj?.metadata?.title;
+    if (metaLabel) {
+      return truncate(metaLabel, 44);
+    }
     if (active.length > 0 && active[0].value) {
       return truncate(active[0].value, 44);
     }

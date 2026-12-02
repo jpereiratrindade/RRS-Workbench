@@ -765,11 +765,14 @@ std::expected<std::uint16_t, std::string> WorkbenchServer::start(
 void WorkbenchServer::handle_client(int client_fd) {
     ActiveConnectionGuard guard{active_connections_, client_fd};
 
-    timeval tv{};
-    tv.tv_sec = 5;
-    tv.tv_usec = 0;
-    ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    ::setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    timeval rcv_tv{};
+    rcv_tv.tv_sec = 30;
+    rcv_tv.tv_usec = 0;
+    timeval snd_tv{};
+    snd_tv.tv_sec = 30;
+    snd_tv.tv_usec = 0;
+    ::setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv));
+    ::setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
 
     auto req = http::read_http_request(client_fd, router_.max_body_bytes());
     http::HttpResponse resp;

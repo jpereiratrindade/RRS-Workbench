@@ -118,18 +118,49 @@ constexpr std::size_t kMaxTranscriptBytes = 4u * 1024u * 1024u;
 
 struct ScopedTempDir {
     std::filesystem::path path;
+    bool keep{false};
     ScopedTempDir() = default;
     explicit ScopedTempDir(std::filesystem::path p) : path(std::move(p)) {}
     ScopedTempDir(const ScopedTempDir&) = delete;
     ScopedTempDir& operator=(const ScopedTempDir&) = delete;
-    ScopedTempDir(ScopedTempDir&& other) noexcept : path(std::exchange(other.path, {})) {}
+    ScopedTempDir(ScopedTempDir&& other) noexcept : path(std::exchange(other.path, {})), keep(other.keep) {}
     ~ScopedTempDir() {
-        if (!path.empty()) {
+        if (!path.empty() && !keep) {
             std::error_code ec;
             std::filesystem::remove_all(path, ec);
         }
     }
 };
+
+[[nodiscard]] bool keep_failed_staging_enabled() noexcept {
+    const char* env = std::getenv("RRSW_KEEP_FAILED_STAGING");
+    if (!env) return false;
+    const std::string_view sv(env);
+    return sv == "1" || sv == "true" || sv == "TRUE" || sv == "yes";
+}
+
+[[nodiscard]] std::uint64_t safe_file_size(const std::filesystem::path& p) noexcept {
+    std::error_code ec;
+    const auto sz = std::filesystem::file_size(p, ec);
+    return ec ? 0u : static_cast<std::uint64_t>(sz);
+}
+
+[[nodiscard]] std::string utf8_snippet(std::string_view s, std::size_t max_bytes = 2048) {
+    s = trim_ws(s);
+    if (s.size() <= max_bytes) return std::string(s);
+    std::size_t i = 0;
+    while (i < s.size()) {
+        const unsigned char b = static_cast<unsigned char>(s[i]);
+        std::size_t cp_len = 1;
+        if ((b & 0x80u) == 0u) cp_len = 1;
+        else if ((b & 0xE0u) == 0xC0u) cp_len = 2;
+        else if ((b & 0xF0u) == 0xE0u) cp_len = 3;
+        else if ((b & 0xF8u) == 0xF0u) cp_len = 4;
+        if (i + cp_len > max_bytes || i + cp_len > s.size()) break;
+        i += cp_len;
+    }
+    return std::format("{}…", s.substr(0, i));
+}
 
 [[nodiscard]] std::expected<ScopedTempDir, std::string> make_temp_dir() {
     std::string tmpl = (std::filesystem::temp_directory_path() / "rrsw-res-XXXXXX").string();
@@ -230,7 +261,8 @@ struct ScopedTempDir {
     const http::ParsedUrl& upstream,
     const std::vector<std::string>& seed_space_ids,
     const json::Value& ops_array,
-    std::string_view root_space_id) {
+    std::string_view root_space_id,
+    const std::filesystem::path& diag_out_dir = {}) {
     if (rrsk_bin.empty() || ::access(rrsk_bin.c_str(), X_OK) != 0) {
         return http::json_error_response(
             503, "Service Unavailable", "RRSK_BINARY_UNAVAILABLE",
@@ -245,61 +277,159 @@ struct ScopedTempDir {
     const auto stage_store = tmp_dir->path / "stage_store.json";
     const auto ops_file = tmp_dir->path / "ops.json";
     const auto bundle_file = tmp_dir->path / "bundle.json";
+    const std::size_t op_count = ops_array.as_array() ? ops_array.as_array()->size() : 0;
 
-    if (auto w = write_file_bytes(ops_file, json::dump(ops_array, true) + "\n"); !w) {
-        return http::json_error_response(500, "Internal Server Error", "STAGING_ERROR", w.error());
+    json::Object diag;
+    diag.emplace("root_space_id", std::string(root_space_id));
+    diag.emplace("op_count", static_cast<std::int64_t>(op_count));
+    diag.emplace("seed_space_count", static_cast<std::int64_t>(seed_space_ids.size()));
+
+    auto elapsed_ms = [](std::chrono::steady_clock::time_point t0) -> std::int64_t {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - t0)
+            .count();
+    };
+
+    auto fail_with_diag = [&](int status,
+                              std::string reason,
+                              std::string code,
+                              std::string_view stage,
+                              std::string message,
+                              const std::optional<process::ProcessResult>& pr = std::nullopt,
+                              std::optional<json::Value> extra_rrsk = std::nullopt,
+                              std::int64_t failed_idx = -1) -> http::HttpResponse {
+        diag.insert_or_assign("failed_stage", json::Value{std::string(stage)});
+        diag.insert_or_assign("stage_store_bytes",
+                              json::Value{static_cast<std::int64_t>(safe_file_size(stage_store))});
+        diag.insert_or_assign("bundle_bytes",
+                              json::Value{static_cast<std::int64_t>(safe_file_size(bundle_file))});
+        if (pr) {
+            diag.insert_or_assign("exit_code", json::Value{static_cast<std::int64_t>(pr->exit_code)});
+            diag.insert_or_assign("timed_out", json::Value{pr->timed_out});
+            diag.insert_or_assign("output_truncated", json::Value{pr->output_truncated});
+            diag.insert_or_assign("stdout_snippet", json::Value{utf8_snippet(pr->stdout_text)});
+            diag.insert_or_assign("stderr_snippet", json::Value{utf8_snippet(pr->stderr_text)});
+        }
+        if (keep_failed_staging_enabled()) {
+            tmp_dir->keep = true;
+            diag.insert_or_assign("staging_dir", json::Value{tmp_dir->path.string()});
+        }
+
+        const json::Value diag_val{diag};
+        if (!diag_out_dir.empty()) {
+            (void)write_file_bytes(diag_out_dir / "last_diagnostics.json", json::dump(diag_val, true) + "\n");
+        }
+
+        json::Object err_obj;
+        err_obj.emplace("code", std::move(code));
+        err_obj.emplace("message", std::move(message));
+        json::Object fail_out;
+        fail_out.emplace("ok", false);
+        fail_out.emplace("error", json::Value{std::move(err_obj)});
+        fail_out.emplace("partial_live_mutation", false);
+        fail_out.emplace("diagnostics", diag_val);
+        if (failed_idx >= 0) fail_out.emplace("failed_op_index", failed_idx);
+        if (extra_rrsk) fail_out.emplace("rrsk_response", std::move(*extra_rrsk));
+        return json_response(json::Value{std::move(fail_out)}, status, std::move(reason));
+    };
+
+    const std::string ops_dump = json::dump(ops_array, true) + "\n";
+    diag.emplace("ops_bytes", static_cast<std::int64_t>(ops_dump.size()));
+    if (auto w = write_file_bytes(ops_file, ops_dump); !w) {
+        return fail_with_diag(500, "Internal Server Error", "STAGING_ERROR", "write_ops", w.error());
     }
 
-    const auto init_res = process::run_process(rrsk_bin, {"init", "--store", stage_store.string()});
+    auto t0 = std::chrono::steady_clock::now();
+    const auto init_res = process::run_process(rrsk_bin, {"init", "--store", stage_store.string()}, 30000);
+    diag.emplace("init_ms", elapsed_ms(t0));
     if (!init_res || init_res->exit_code != 0 || init_res->timed_out) {
-        return http::json_error_response(
-            500, "Internal Server Error", "STAGING_INIT_FAILED",
-            init_res ? (init_res->stderr_text + init_res->stdout_text) : init_res.error());
+        const std::string detail = init_res
+                                       ? (init_res->timed_out
+                                              ? "rrsk init excedeu o tempo limite (30s)"
+                                              : (!trim_ws(init_res->stderr_text).empty()
+                                                     ? std::string(trim_ws(init_res->stderr_text))
+                                                     : (!trim_ws(init_res->stdout_text).empty()
+                                                            ? std::string(trim_ws(init_res->stdout_text))
+                                                            : std::format("rrsk init falhou com código {}", init_res->exit_code))))
+                                       : init_res.error();
+        return fail_with_diag(init_res && init_res->timed_out ? 504 : 500,
+                              init_res && init_res->timed_out ? "Gateway Timeout" : "Internal Server Error",
+                              "STAGING_INIT_FAILED",
+                              "init",
+                              detail,
+                              init_res ? std::optional{*init_res} : std::nullopt);
     }
 
+    std::int64_t total_seed_ms = 0;
     int dep_idx = 0;
     for (const auto& dep_sp : seed_space_ids) {
         const auto dep_resp = upstream_client.forward(
             upstream, "GET", std::format("/v0.1/spaces/{}/bundle", dep_sp), "", "");
         if (dep_resp.status != 200) {
-            return http::json_error_response(
-                502, "Bad Gateway", "DEPENDENCY_FETCH_FAILED",
-                std::format("Failed to fetch dependency SpaceBundle '{}' (HTTP {})", dep_sp, dep_resp.status));
+            return fail_with_diag(
+                502, "Bad Gateway", "DEPENDENCY_FETCH_FAILED", "seed_fetch",
+                std::format("Falha ao obter SpaceBundle de dependência '{}' do RRS-K (HTTP {})", dep_sp, dep_resp.status));
         }
         const auto dep_parsed = json::parse(dep_resp.body);
         const auto* bundle_ptr = dep_parsed ? dep_parsed->find("result") : nullptr;
         if (!bundle_ptr || !bundle_ptr->is_object()) {
-            return http::json_error_response(
-                502, "Bad Gateway", "DEPENDENCY_FETCH_FAILED",
-                std::format("Invalid dependency SpaceBundle response for '{}'", dep_sp));
+            return fail_with_diag(
+                502, "Bad Gateway", "DEPENDENCY_FETCH_FAILED", "seed_fetch",
+                std::format("SpaceBundle inválido retornado pelo RRS-K para '{}'", dep_sp));
         }
         const auto dep_path = tmp_dir->path / std::format("dep_{}.json", dep_idx++);
         if (auto w = write_file_bytes(dep_path, json::dump(*bundle_ptr, false) + "\n"); !w) {
-            return http::json_error_response(500, "Internal Server Error", "STAGING_ERROR", w.error());
+            return fail_with_diag(500, "Internal Server Error", "STAGING_ERROR", "seed_write", w.error());
         }
+        auto ts0 = std::chrono::steady_clock::now();
         const auto imp_res = process::run_process(
-            rrsk_bin, {"import-bundle", "--store", stage_store.string(), "--input", dep_path.string()});
+            rrsk_bin, {"import-bundle", "--store", stage_store.string(), "--input", dep_path.string()}, 60000);
+        total_seed_ms += elapsed_ms(ts0);
         if (!imp_res || imp_res->exit_code != 0 || imp_res->timed_out) {
-            return http::json_error_response(
-                422, "Unprocessable Entity", "DEPENDENCY_IMPORT_FAILED",
-                imp_res ? (imp_res->stderr_text + imp_res->stdout_text) : imp_res.error());
+            const std::string detail = imp_res
+                                           ? (imp_res->timed_out
+                                                  ? std::format("rrsk import-bundle excedeu o limite de 60s para '{}'", dep_sp)
+                                                  : (!trim_ws(imp_res->stderr_text).empty()
+                                                         ? std::string(trim_ws(imp_res->stderr_text))
+                                                         : (!trim_ws(imp_res->stdout_text).empty()
+                                                                ? std::string(trim_ws(imp_res->stdout_text))
+                                                                : std::format("rrsk import-bundle falhou com código {}", imp_res->exit_code))))
+                                           : imp_res.error();
+            return fail_with_diag(
+                imp_res && imp_res->timed_out ? 504 : 422,
+                imp_res && imp_res->timed_out ? "Gateway Timeout" : "Unprocessable Entity",
+                "DEPENDENCY_IMPORT_FAILED",
+                "seed_import",
+                detail,
+                imp_res ? std::optional{*imp_res} : std::nullopt);
         }
     }
+    diag.emplace("seed_import_ms", total_seed_ms);
 
+    t0 = std::chrono::steady_clock::now();
+    constexpr int kBatchTimeoutMs = 120000;
     const auto exec_res = process::run_process(
-        rrsk_bin, {"exec", "--store", stage_store.string(), "--input", ops_file.string()});
+        rrsk_bin, {"exec", "--store", stage_store.string(), "--input", ops_file.string()}, kBatchTimeoutMs);
+    diag.emplace("exec_ms", elapsed_ms(t0));
     if (!exec_res) {
-        return http::json_error_response(500, "Internal Server Error", "EXECUTION_ERROR", exec_res.error());
+        return fail_with_diag(500, "Internal Server Error", "EXECUTION_ERROR", "exec", exec_res.error());
     }
+    diag.emplace("exec_exit_code", static_cast<std::int64_t>(exec_res->exit_code));
     if (exec_res->timed_out) {
-        return http::json_error_response(504, "Gateway Timeout", "EXECUTION_TIMEOUT", "rrsk exec timed out");
+        return fail_with_diag(
+            504, "Gateway Timeout", "EXECUTION_TIMEOUT", "exec",
+            std::format("rrsk exec excedeu o tempo limite de {} ms para {} operações em '{}'",
+                        kBatchTimeoutMs, op_count, root_space_id),
+            *exec_res);
     }
     if (exec_res->exit_code != 0) {
         const auto parsed_exec = json::parse(exec_res->stdout_text);
         std::int64_t failed_idx = -1;
-        std::string msg = trim_ws(exec_res->stderr_text).empty()
-                              ? std::string(trim_ws(exec_res->stdout_text))
-                              : std::string(trim_ws(exec_res->stderr_text));
+        std::string msg = !trim_ws(exec_res->stderr_text).empty()
+                              ? std::string(trim_ws(exec_res->stderr_text))
+                              : (!trim_ws(exec_res->stdout_text).empty()
+                                     ? std::string(trim_ws(exec_res->stdout_text))
+                                     : std::format("rrsk exec encerrou com código {}", exec_res->exit_code));
         if (parsed_exec) {
             if (const auto* results = parsed_exec->find("results"); results && results->as_array() &&
                 !results->as_array()->empty()) {
@@ -313,49 +443,124 @@ struct ScopedTempDir {
                 }
             }
         }
-        json::Object err_obj;
-        err_obj.emplace("code", "EXECUTION_FAILED");
-        err_obj.emplace("message", msg);
-        json::Object fail_out;
-        fail_out.emplace("ok", false);
-        fail_out.emplace("error", json::Value{std::move(err_obj)});
-        fail_out.emplace("failed_op_index", failed_idx);
-        fail_out.emplace("partial_live_mutation", false);
-        if (parsed_exec) fail_out.emplace("rrsk_response", *parsed_exec);
-        return json_response(json::Value{std::move(fail_out)}, 422, "Unprocessable Entity");
+        return fail_with_diag(
+            422,
+            "Unprocessable Entity",
+            "EXECUTION_FAILED",
+            "exec",
+            msg,
+            *exec_res,
+            parsed_exec ? std::optional{*parsed_exec} : std::nullopt,
+            failed_idx);
     }
 
-    const auto ver_res = process::run_process(rrsk_bin, {"verify", "--store", stage_store.string()});
-    if (!ver_res || ver_res->exit_code != 0 || ver_res->timed_out) {
-        return http::json_error_response(
-            422, "Unprocessable Entity", "STAGING_VERIFY_FAILED",
-            ver_res ? (ver_res->stdout_text + ver_res->stderr_text) : ver_res.error());
+    t0 = std::chrono::steady_clock::now();
+    const auto ver_res = process::run_process(
+        rrsk_bin, {"verify", "--store", stage_store.string()}, kBatchTimeoutMs);
+    diag.emplace("verify_ms", elapsed_ms(t0));
+    if (!ver_res) {
+        return fail_with_diag(500, "Internal Server Error", "STAGING_VERIFY_FAILED", "verify", ver_res.error());
+    }
+    diag.emplace("verify_exit_code", static_cast<std::int64_t>(ver_res->exit_code));
+    if (ver_res->timed_out || ver_res->exit_code != 0) {
+        const std::string detail = ver_res->timed_out
+                                       ? std::format("rrsk verify excedeu o tempo limite de {} ms ({} ms decorridos)",
+                                                     kBatchTimeoutMs, diag.at("verify_ms").as_int().value_or(0))
+                                       : (!trim_ws(ver_res->stdout_text).empty()
+                                              ? std::string(trim_ws(ver_res->stdout_text))
+                                              : (!trim_ws(ver_res->stderr_text).empty()
+                                                     ? std::string(trim_ws(ver_res->stderr_text))
+                                                     : std::format("rrsk verify falhou com código {}", ver_res->exit_code)));
+        return fail_with_diag(
+            ver_res->timed_out ? 504 : 422,
+            ver_res->timed_out ? "Gateway Timeout" : "Unprocessable Entity",
+            ver_res->timed_out ? "STAGING_VERIFY_TIMEOUT" : "STAGING_VERIFY_FAILED",
+            "verify",
+            detail,
+            *ver_res);
     }
 
+    t0 = std::chrono::steady_clock::now();
     const auto exp_res = process::run_process(
         rrsk_bin,
-        {"export-bundle", "--store", stage_store.string(), "--space", std::string(root_space_id), "--output", bundle_file.string()});
-    if (!exp_res || exp_res->exit_code != 0 || exp_res->timed_out) {
-        return http::json_error_response(
-            500, "Internal Server Error", "BUNDLE_EXPORT_FAILED",
-            exp_res ? (exp_res->stderr_text + exp_res->stdout_text) : exp_res.error());
+        {"export-bundle", "--store", stage_store.string(), "--space", std::string(root_space_id), "--output", bundle_file.string()},
+        kBatchTimeoutMs);
+    diag.emplace("export_bundle_ms", elapsed_ms(t0));
+    if (!exp_res) {
+        return fail_with_diag(
+            500, "Internal Server Error", "BUNDLE_EXPORT_FAILED", "export-bundle", exp_res.error());
+    }
+    diag.emplace("export_exit_code", static_cast<std::int64_t>(exp_res->exit_code));
+    if (exp_res->timed_out || exp_res->exit_code != 0) {
+        const std::string detail = exp_res->timed_out
+                                       ? std::format("rrsk export-bundle excedeu o tempo limite de {} ms após {} operações ({} ms decorridos)",
+                                                     kBatchTimeoutMs, op_count, diag.at("export_bundle_ms").as_int().value_or(0))
+                                       : (!trim_ws(exp_res->stderr_text).empty()
+                                              ? std::string(trim_ws(exp_res->stderr_text))
+                                              : (!trim_ws(exp_res->stdout_text).empty()
+                                                     ? std::string(trim_ws(exp_res->stdout_text))
+                                                     : std::format("rrsk export-bundle falhou com código {}", exp_res->exit_code)));
+        return fail_with_diag(
+            exp_res->timed_out ? 504 : 500,
+            exp_res->timed_out ? "Gateway Timeout" : "Internal Server Error",
+            exp_res->timed_out ? "BUNDLE_EXPORT_TIMEOUT" : "BUNDLE_EXPORT_FAILED",
+            "export-bundle",
+            detail,
+            *exp_res);
     }
 
     const auto bundle_raw = read_file_bytes(bundle_file);
     if (!bundle_raw) {
-        return http::json_error_response(500, "Internal Server Error", "BUNDLE_EXPORT_FAILED", bundle_raw.error());
+        return fail_with_diag(500, "Internal Server Error", "BUNDLE_EXPORT_FAILED", "read_bundle", bundle_raw.error());
     }
+    diag.emplace("bundle_bytes", static_cast<std::int64_t>(bundle_raw->size()));
     const auto bundle_json = json::parse(*bundle_raw);
     if (!bundle_json || !bundle_json->is_object()) {
-        return http::json_error_response(
-            500, "Internal Server Error", "BUNDLE_EXPORT_FAILED", "Invalid SpaceBundle JSON");
+        return fail_with_diag(
+            500, "Internal Server Error", "BUNDLE_EXPORT_FAILED", "parse_bundle", "SpaceBundle JSON inválido gerado pelo rrsk");
     }
 
     json::Object import_req;
     import_req.emplace("bundle", *bundle_json);
+    const std::string import_payload = json::dump(json::Value{std::move(import_req)}, false);
+    diag.emplace("import_payload_bytes", static_cast<std::int64_t>(import_payload.size()));
+
+    t0 = std::chrono::steady_clock::now();
     auto import_resp = upstream_client.forward(
-        upstream, "POST", "/v0.1/bundles/import", "application/json",
-        json::dump(json::Value{std::move(import_req)}, false));
+        upstream, "POST", "/v0.1/bundles/import", "application/json", import_payload);
+    diag.emplace("live_import_ms", elapsed_ms(t0));
+
+    if (import_resp.status != 200 && import_resp.status != 201) {
+        const auto parsed_imp_err = json::parse(import_resp.body);
+        std::string msg;
+        std::string err_code = "LIVE_IMPORT_FAILED";
+        if (parsed_imp_err) {
+            if (const auto* err = parsed_imp_err->find("error")) {
+                err_code = std::string(err->get_string("code").value_or("LIVE_IMPORT_FAILED"));
+                msg = std::string(err->get_string("message").value_or(""));
+            }
+        }
+        if (trim_ws(msg).empty()) {
+            msg = !trim_ws(import_resp.body).empty()
+                      ? utf8_snippet(import_resp.body, 512)
+                      : std::format("RRS-K retornou HTTP {} durante POST /v0.1/bundles/import ({} bytes)",
+                                    import_resp.status, import_payload.size());
+        }
+        return fail_with_diag(
+            import_resp.status > 0 ? import_resp.status : 502,
+            import_resp.reason.empty() ? "Bad Gateway" : import_resp.reason,
+            err_code,
+            "live_import",
+            msg,
+            std::nullopt,
+            parsed_imp_err ? std::optional{*parsed_imp_err} : std::nullopt);
+    }
+
+    diag.emplace("stage_store_bytes", static_cast<std::int64_t>(safe_file_size(stage_store)));
+    if (!diag_out_dir.empty()) {
+        (void)write_file_bytes(diag_out_dir / "last_diagnostics.json", json::dump(json::Value{diag}, true) + "\n");
+    }
+
     import_resp.headers.insert_or_assign("Cache-Control", "no-store");
     import_resp.headers.insert_or_assign("Connection", "close");
     import_resp.headers.erase("transfer-encoding");
@@ -1152,7 +1357,8 @@ json::Value compile_analysis_to_rrsk_ops(
         mm.emplace("manifest_sha256", manifest_sha);
         mm.emplace("elaborator_name", elab_name);
         mm.emplace("elaborator_model", elab_model);
-        mm.emplace("text_utf8", std::string(raw_response_json));
+        mm.emplace("sha256", resp_sha);
+        mm.emplace("size_bytes", std::to_string(raw_response_json.size()));
         json::Object p;
         p.emplace("space_id", env_space);
         p.emplace("id", mat_resp_id);
@@ -1241,23 +1447,19 @@ json::Value compile_analysis_to_rrsk_ops(
         }
     };
 
-    auto add_char = [&](const std::string& target_res_id,
-                        std::string_view suffix,
-                        std::string dim,
-                        std::string val,
-                        const std::vector<std::string>& mat_ids) {
-        if (val.empty()) return;
-        json::Object cp;
-        cp.emplace("space_id", an_space);
-        cp.emplace("id", std::format("{}_{}", target_res_id, suffix));
-        cp.emplace("target_id", target_res_id);
-        cp.emplace("dimension", std::move(dim));
-        cp.emplace("value", std::move(val));
-        cp.emplace("provenance", make_prov(mat_ids, "caracterizacao_analise_externa"));
-        ops.push_back(make_op("characterize", std::move(cp)));
+    auto set_meta_if_nonempty = [](json::Object& m, std::string key, std::string_view val) {
+        if (!val.empty()) m.insert_or_assign(std::move(key), json::Value{std::string(val)});
+    };
+    auto set_meta_csv = [&](json::Object& m, const std::string& key, const json::Value* arr_val) {
+        if (!arr_val || !arr_val->as_array() || arr_val->as_array()->empty()) return;
+        std::vector<std::string> items;
+        for (const auto& v : *arr_val->as_array()) {
+            if (const auto s = v.as_string(); s && !s->empty()) items.emplace_back(*s);
+        }
+        set_meta_if_nonempty(m, key, join_csv(items));
     };
 
-    // 3) Assertions
+    // 3) Assertions (scalar fields preserved losslessly in identity.metadata; 1 evidence_anchor per quote)
     if (const auto* asserts = doc.find("assertions"); asserts && asserts->as_array()) {
         for (const auto& a : *asserts->as_array()) {
             const std::string raw_id = std::string(a.get_string("id").value_or(""));
@@ -1266,6 +1468,7 @@ json::Value compile_analysis_to_rrsk_ops(
             const std::string content = std::string(a.get_string("content").value_or(""));
             const std::string ep_cls = std::string(a.get_string("epistemic_class").value_or(""));
             const std::string temp = std::string(a.get_string("temporality").value_or(""));
+            const std::string notes = std::string(a.get_string("notes").value_or(""));
 
             std::vector<std::string> mat_ids;
             std::set<std::string> seen_mats;
@@ -1289,9 +1492,14 @@ json::Value compile_analysis_to_rrsk_ops(
             im.emplace("local_id", raw_id);
             im.emplace("assertion_kind", kind);
             im.emplace("epistemic_class", ep_cls);
+            im.emplace("label", std::format("[{}] {}", ep_cls, short_label(content, 48)));
+            im.emplace("content", content);
             im.emplace("source_record_ids", join_csv(src_rids));
             im.emplace("evidence_count", std::to_string(ev_arr ? ev_arr->size() : 0));
-            if (!temp.empty()) im.emplace("temporality", temp);
+            set_meta_if_nonempty(im, "temporality", temp);
+            set_meta_if_nonempty(im, "notes", notes);
+            set_meta_csv(im, "subjects", a.find("subjects"));
+            set_meta_csv(im, "objects", a.find("objects"));
 
             json::Object ip;
             ip.emplace("space_id", an_space);
@@ -1300,10 +1508,6 @@ json::Value compile_analysis_to_rrsk_ops(
             ip.emplace("provenance", make_prov(mat_ids, "elaboracao_externa_afirmacao"));
             ops.push_back(make_op("constitute_identity", std::move(ip)));
 
-            add_char(res_id, "lbl", "label", std::format("[{}] {}", ep_cls, short_label(content, 48)), mat_ids);
-            add_char(res_id, "cnt", "content", content, mat_ids);
-            add_char(res_id, "epi", "epistemic_class", ep_cls, mat_ids);
-            add_char(res_id, "tmp", "temporality", temp, mat_ids);
             append_evidence_anchors(res_id, ev_arr);
         }
     }
@@ -1334,6 +1538,16 @@ json::Value compile_analysis_to_rrsk_ops(
             fm.emplace("rrsw_item_type", "finding");
             fm.emplace("local_id", raw_id);
             fm.emplace("finding_kind", fkind);
+            set_meta_if_nonempty(fm, "label", title);
+            set_meta_if_nonempty(fm, "antecedent_state", f.get_string("antecedent_state").value_or(""));
+            set_meta_if_nonempty(fm, "process", f.get_string("process").value_or(""));
+            set_meta_if_nonempty(fm, "resulting_state", f.get_string("resulting_state").value_or(""));
+            set_meta_if_nonempty(fm, "conditions", f.get_string("conditions").value_or(""));
+            set_meta_if_nonempty(fm, "triggers", f.get_string("triggers").value_or(""));
+            set_meta_if_nonempty(fm, "mechanisms", f.get_string("mechanisms").value_or(""));
+            set_meta_if_nonempty(fm, "alternative_explanations", f.get_string("alternative_explanations").value_or(""));
+            set_meta_if_nonempty(fm, "support_summary", f.get_string("support_summary").value_or(""));
+            set_meta_if_nonempty(fm, "gaps", f.get_string("gaps").value_or(""));
 
             json::Object fp;
             fp.emplace("space_id", an_space);
@@ -1342,17 +1556,6 @@ json::Value compile_analysis_to_rrsk_ops(
             fp.emplace("provenance", make_prov(mat_ids, "elaboracao_externa_achado"));
             ops.push_back(make_op("constitute_identity", std::move(fp)));
 
-            add_char(res_id, "lbl", "label", title, mat_ids);
-            add_char(res_id, "fk", "finding_kind", fkind, mat_ids);
-            add_char(res_id, "ant", "antecedent_state", std::string(f.get_string("antecedent_state").value_or("")), mat_ids);
-            add_char(res_id, "prc", "process", std::string(f.get_string("process").value_or("")), mat_ids);
-            add_char(res_id, "res", "resulting_state", std::string(f.get_string("resulting_state").value_or("")), mat_ids);
-            add_char(res_id, "cnd", "conditions", std::string(f.get_string("conditions").value_or("")), mat_ids);
-            add_char(res_id, "trg", "triggers", std::string(f.get_string("triggers").value_or("")), mat_ids);
-            add_char(res_id, "mec", "mechanisms", std::string(f.get_string("mechanisms").value_or("")), mat_ids);
-            add_char(res_id, "alt", "alternative_explanations", std::string(f.get_string("alternative_explanations").value_or("")), mat_ids);
-            add_char(res_id, "sup", "support_summary", std::string(f.get_string("support_summary").value_or("")), mat_ids);
-            add_char(res_id, "gap", "gaps", std::string(f.get_string("gaps").value_or("")), mat_ids);
             append_evidence_anchors(res_id, ev_arr);
 
             if (const auto* aids = f.find("assertion_ids"); aids && aids->as_array()) {
@@ -1441,6 +1644,9 @@ json::Value compile_analysis_to_rrsk_ops(
             qm.emplace("rrsw_item_type", "open_question");
             qm.emplace("local_id", raw_id);
             qm.emplace("epistemic_class", "open_question");
+            qm.emplace("label", std::format("[questão] {}", short_label(qtxt, 48)));
+            set_meta_if_nonempty(qm, "question", qtxt);
+            set_meta_if_nonempty(qm, "rationale", rat);
 
             json::Object qp;
             qp.emplace("space_id", an_space);
@@ -1449,9 +1655,6 @@ json::Value compile_analysis_to_rrsk_ops(
             qp.emplace("provenance", make_prov(mat_ids, "elaboracao_externa_questao"));
             ops.push_back(make_op("constitute_identity", std::move(qp)));
 
-            add_char(res_id, "lbl", "label", std::format("[questão] {}", short_label(qtxt, 48)), mat_ids);
-            add_char(res_id, "qst", "question", qtxt, mat_ids);
-            add_char(res_id, "rat", "rationale", rat, mat_ids);
             append_evidence_anchors(res_id, ev_arr);
         }
     }
@@ -1467,6 +1670,9 @@ json::Value compile_analysis_to_rrsk_ops(
             json::Object lm;
             lm.emplace("rrsw_item_type", "limitation");
             lm.emplace("local_id", raw_id);
+            lm.emplace("label", std::format("[limitação] {}", short_label(desc, 48)));
+            set_meta_if_nonempty(lm, "description", desc);
+            set_meta_if_nonempty(lm, "scope", scope);
 
             json::Object lp;
             lp.emplace("space_id", an_space);
@@ -1474,10 +1680,6 @@ json::Value compile_analysis_to_rrsk_ops(
             lp.emplace("metadata", json::Value{std::move(lm)});
             lp.emplace("provenance", make_prov({mat_resp_id}, "elaboracao_externa_limitacao"));
             ops.push_back(make_op("constitute_identity", std::move(lp)));
-
-            add_char(res_id, "lbl", "label", std::format("[limitação] {}", short_label(desc, 48)), {mat_resp_id});
-            add_char(res_id, "dsc", "description", desc, {mat_resp_id});
-            add_char(res_id, "scp", "scope", scope, {mat_resp_id});
         }
     }
 
@@ -2460,6 +2662,7 @@ http::HttpResponse ResearchStore::receive_response(
     rmeta.emplace("received_at", now);
     rmeta.emplace("original_sha256", resp_sha);
     rmeta.emplace("size_bytes", raw_resp.size());
+    rmeta.emplace("compiled_format", "compact/1");
     rmeta.emplace("valid", valid);
     rmeta.emplace("status", target_status);
     rmeta.emplace("authorized_by", "");
@@ -2614,16 +2817,38 @@ http::HttpResponse ResearchStore::incorporate_response(
             return json_response(json::Value{std::move(idemp)});
         }
 
-        if (!rmeta.get_bool("valid").value_or(false) || !ops_raw) {
+        if (!rmeta.get_bool("valid").value_or(false)) {
             return http::json_error_response(
                 422, "Unprocessable Entity", "RESPONSE_NOT_VALID",
                 "Apenas respostas validadas podem ser autorizadas e incorporadas");
         }
-        auto po = json::parse(*ops_raw);
-        if (!po || !po->as_array_mut()) {
-            return http::json_error_response(500, "Internal Server Error", "REQUEST_IO_ERROR", "Corrupted compiled_ops.json");
+        if (rmeta.get_string("compiled_format") != "compact/1" || !ops_raw) {
+            const auto val_raw = read_file_bytes(resp_dir / "validation.json");
+            const auto orig_raw = read_file_bytes(resp_dir / "original.json");
+            if (!val_raw || !orig_raw) {
+                return http::json_error_response(
+                    500, "Internal Server Error", "REQUEST_IO_ERROR",
+                    "Missing validation.json or original.json to build compact compiled_ops");
+            }
+            const auto pv = json::parse(*val_raw);
+            if (!pv) {
+                return http::json_error_response(
+                    500, "Internal Server Error", "REQUEST_IO_ERROR",
+                    "Corrupted validation.json for compact recompilation");
+            }
+            compiled_ops = compile_analysis_to_rrsk_ops(*pv, req_meta, *orig_raw);
+            (void)write_file_bytes(resp_dir / "compiled_ops.json", json::dump(compiled_ops, true) + "\n");
+            if (auto* ro = rmeta.as_object_mut()) {
+                ro->insert_or_assign("compiled_format", json::Value{"compact/1"});
+                (void)write_file_bytes(resp_dir / "response_meta.json", json::dump(rmeta, true) + "\n");
+            }
+        } else {
+            auto po = json::parse(*ops_raw);
+            if (!po || !po->as_array_mut()) {
+                return http::json_error_response(500, "Internal Server Error", "REQUEST_IO_ERROR", "Corrupted compiled_ops.json");
+            }
+            compiled_ops = std::move(*po);
         }
-        compiled_ops = std::move(*po);
     }
 
     const std::string tag = make_short_tag(request_id, response_id);
@@ -2676,7 +2901,7 @@ http::HttpResponse ResearchStore::incorporate_response(
     }
 
     const auto imp_resp = run_atomic_rrsk_batch(
-        rrsk_bin, upstream_client, upstream, seed_spaces, compiled_ops, an_space);
+        rrsk_bin, upstream_client, upstream, seed_spaces, compiled_ops, an_space, resp_dir);
 
     if (imp_resp.status != 200 && imp_resp.status != 201) {
         std::lock_guard lock(mu_);
@@ -2841,6 +3066,17 @@ http::HttpResponse ResearchStore::investigate_space(
         return {};
     };
 
+    auto get_field = [&](const std::string& target_id,
+                         const json::Value* meta_obj,
+                         std::string_view dim) -> std::string {
+        const std::string dv = get_dim(target_id, dim);
+        if (!dv.empty()) return dv;
+        if (meta_obj) {
+            return std::string(meta_obj->get_string(dim).value_or(""));
+        }
+        return {};
+    };
+
     json::Array assertions;
     json::Array findings;
     json::Array open_questions;
@@ -2856,9 +3092,9 @@ http::HttpResponse ResearchStore::investigate_space(
 
             if (item_type == "assertion") {
                 auto [anchors, rec_ids] = extract_anchors(iid);
-                const std::string ep_cls = get_dim(iid, "epistemic_class");
-                const std::string content = get_dim(iid, "content");
-                const std::string temp = get_dim(iid, "temporality");
+                const std::string ep_cls = get_field(iid, imeta, "epistemic_class");
+                const std::string content = get_field(iid, imeta, "content");
+                const std::string temp = get_field(iid, imeta, "temporality");
                 const std::string kind = imeta ? std::string(imeta->get_string("assertion_kind").value_or("")) : "";
                 json::Array rids_arr;
                 for (const auto& r : rec_ids) rids_arr.emplace_back(r);
@@ -2886,17 +3122,17 @@ http::HttpResponse ResearchStore::investigate_space(
                 json::Object fo;
                 fo.emplace("id", iid);
                 fo.emplace("local_id", imeta ? std::string(imeta->get_string("local_id").value_or(iid)) : iid);
-                fo.emplace("title", get_dim(iid, "label"));
-                fo.emplace("kind", get_dim(iid, "finding_kind"));
-                fo.emplace("antecedent_state", get_dim(iid, "antecedent_state"));
-                fo.emplace("process", get_dim(iid, "process"));
-                fo.emplace("resulting_state", get_dim(iid, "resulting_state"));
-                fo.emplace("conditions", get_dim(iid, "conditions"));
-                fo.emplace("triggers", get_dim(iid, "triggers"));
-                fo.emplace("mechanisms", get_dim(iid, "mechanisms"));
-                fo.emplace("alternative_explanations", get_dim(iid, "alternative_explanations"));
-                fo.emplace("support_summary", get_dim(iid, "support_summary"));
-                fo.emplace("gaps", get_dim(iid, "gaps"));
+                fo.emplace("title", get_field(iid, imeta, "label"));
+                fo.emplace("kind", get_field(iid, imeta, "finding_kind"));
+                fo.emplace("antecedent_state", get_field(iid, imeta, "antecedent_state"));
+                fo.emplace("process", get_field(iid, imeta, "process"));
+                fo.emplace("resulting_state", get_field(iid, imeta, "resulting_state"));
+                fo.emplace("conditions", get_field(iid, imeta, "conditions"));
+                fo.emplace("triggers", get_field(iid, imeta, "triggers"));
+                fo.emplace("mechanisms", get_field(iid, imeta, "mechanisms"));
+                fo.emplace("alternative_explanations", get_field(iid, imeta, "alternative_explanations"));
+                fo.emplace("support_summary", get_field(iid, imeta, "support_summary"));
+                fo.emplace("gaps", get_field(iid, imeta, "gaps"));
                 fo.emplace("anchors", json::Value{std::move(anchors)});
                 if (const auto* prov = id.find("provenance")) fo.emplace("provenance", *prov);
 
@@ -2915,15 +3151,15 @@ http::HttpResponse ResearchStore::investigate_space(
                 auto [anchors, _] = extract_anchors(iid);
                 json::Object qo;
                 qo.emplace("id", iid);
-                qo.emplace("question", get_dim(iid, "question"));
-                qo.emplace("rationale", get_dim(iid, "rationale"));
+                qo.emplace("question", get_field(iid, imeta, "question"));
+                qo.emplace("rationale", get_field(iid, imeta, "rationale"));
                 qo.emplace("anchors", json::Value{std::move(anchors)});
                 open_questions.push_back(json::Value{std::move(qo)});
             } else if (item_type == "limitation") {
                 json::Object lo;
                 lo.emplace("id", iid);
-                lo.emplace("description", get_dim(iid, "description"));
-                lo.emplace("scope", get_dim(iid, "scope"));
+                lo.emplace("description", get_field(iid, imeta, "description"));
+                lo.emplace("scope", get_field(iid, imeta, "scope"));
                 limitations.push_back(json::Value{std::move(lo)});
             }
         }

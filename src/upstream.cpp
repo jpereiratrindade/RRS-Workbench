@@ -52,11 +52,14 @@ struct ScopedFd {
             continue;
         }
 
-        timeval tv{};
-        tv.tv_sec = 5;
-        tv.tv_usec = 0;
-        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        timeval rcv_tv{};
+        rcv_tv.tv_sec = 120;
+        rcv_tv.tv_usec = 0;
+        timeval snd_tv{};
+        snd_tv.tv_sec = 30;
+        snd_tv.tv_usec = 0;
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv));
+        ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv));
 
         if (::connect(fd, p->ai_addr, p->ai_addrlen) == 0) {
             connected_fd = fd;
