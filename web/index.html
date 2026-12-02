@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#071e38" />
+    <meta
+      name="description"
+      content="RRS-Workbench — Bancada experimental de exploração, visualização e articulação de espaços de representação do RRS-K."
+    />
+    <title>RRS-Workbench · Bancada de Representação</title>
+    <link rel="icon" href="/mark.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/api.js" defer></script>
+    <script src="/views.js" defer></script>
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main-stage">Ir para a área principal</a>
+    <div class="workbench-shell">
+      <aside class="sidebar" aria-label="Navegação e conexão RRS-K">
+        <div class="brand">
+          <img src="/mark.svg" alt="" width="40" height="40" />
+          <div>
+            <small>AMBIENTE EXPERIMENTAL</small>
+            <strong>RRS-Workbench</strong>
+          </div>
+        </div>
+
+        <section class="panel-block connection-block" aria-label="Conexão com RRS-K">
+          <div class="block-header">
+            <span class="block-label">INSTÂNCIA RRS-K</span>
+            <span id="conn-badge" class="status-pill status-pending">
+              <span id="conn-dot" class="dot"></span>
+              <span id="conn-text">Conectando…</span>
+            </span>
+          </div>
+          <form id="upstream-form" class="upstream-form">
+            <label class="sr-only" for="upstream-input">URL do RRS-K</label>
+            <input
+              id="upstream-input"
+              type="url"
+              placeholder="http://127.0.0.1:8080"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <button type="submit" class="btn btn-sm">Conectar</button>
+          </form>
+          <div class="meta-row">
+            <span id="adapter-mode" class="chip">modo: read-first</span>
+            <button id="verify-btn" type="button" class="btn btn-ghost btn-sm">
+              Verificar store
+            </button>
+          </div>
+        </section>
+
+        <section class="panel-block spaces-block" aria-label="Espaços disponíveis">
+          <div class="block-header">
+            <span class="block-label">ESPAÇOS</span>
+            <button id="refresh-btn" type="button" class="btn-icon" title="Atualizar lista de espaços">
+              ↻
+            </button>
+          </div>
+          <ul id="spaces-list" class="spaces-list"></ul>
+        </section>
+
+        <section class="panel-block portability-block" aria-label="Portabilidade SpaceBundle">
+          <span class="block-label">SPACEBUNDLE</span>
+          <div class="bundle-actions">
+            <button id="export-bundle-btn" type="button" class="btn btn-secondary btn-sm" disabled>
+              Exportar espaço
+            </button>
+            <label class="btn btn-ghost btn-sm file-btn">
+              Importar…
+              <input id="import-bundle-input" type="file" accept=".json,application/json" hidden />
+            </label>
+          </div>
+        </section>
+
+        <footer class="sidebar-footer">
+          <p class="principle-quote">
+            <strong>Simples, leve.</strong><br />
+            <span>Sempre pronto. Sempre incompleto.</span>
+          </p>
+          <small id="workbench-version" class="muted-small">RRS-W v0.1.0</small>
+        </footer>
+      </aside>
+
+      <div class="main-column">
+        <header class="state-header" aria-label="Resumo do estado ativo">
+          <div class="state-title-row">
+            <div class="state-heading">
+              <div class="crumb-line">
+                <span id="active-space-label" class="space-name">Nenhum espaço selecionado</span>
+                <span id="active-state-badge" class="state-pill" hidden></span>
+                <span id="historical-badge" class="warn-pill" hidden>Revisão histórica</span>
+                <button id="back-to-head-btn" type="button" class="btn btn-ghost btn-xs" hidden>
+                  Voltar ao head
+                </button>
+              </div>
+              <div class="digest-line">
+                <span class="muted-small">Digest:</span>
+                <code id="active-digest" class="digest-code">—</code>
+                <button id="copy-digest-btn" type="button" class="btn btn-ghost btn-xs" hidden>
+                  Copiar
+                </button>
+              </div>
+            </div>
+            <div id="state-counters" class="counters-bar" aria-label="Contadores do estado"></div>
+          </div>
+
+          <div id="constituents-bar" class="constituents-bar" hidden>
+            <span class="block-label">PROJEÇÃO DE CONSTITUINTES:</span>
+            <div id="constituents-pills" class="constituents-pills"></div>
+          </div>
+
+          <nav class="perspective-tabs" aria-label="Perspectivas de exploração">
+            <button type="button" class="tab-btn active" data-tab="network">Rede</button>
+            <button type="button" class="tab-btn" data-tab="matrix">Matriz</button>
+            <button type="button" class="tab-btn" data-tab="descriptors">Descritores</button>
+            <button type="button" class="tab-btn" data-tab="trajectory">Trajetória</button>
+            <button type="button" class="tab-btn" data-tab="compare">Comparar</button>
+          </nav>
+        </header>
+
+        <main id="main-stage" class="stage" tabindex="-1">
+          <div class="empty-stage">
+            <h2>Aguardando conexão com o RRS-K…</h2>
+            <p>
+              Inicie uma instância local do kernel (<code>rrsk serve</code>) e selecione um espaço ao lado para iniciar a exploração.
+            </p>
+          </div>
+        </main>
+
+        <section id="revision-bar" class="revision-bar" aria-label="Revisões do espaço" hidden>
+          <span class="block-label">REVISÕES DO ESPAÇO</span>
+          <div id="revision-pills" class="revision-pills"></div>
+        </section>
+      </div>
+
+      <aside id="inspector" class="inspector" aria-label="Inspeção do recurso selecionado">
+        <div class="inspector-header">
+          <span class="block-label">INSPEÇÃO DO RECURSO</span>
+          <button id="clear-selection-btn" type="button" class="btn btn-ghost btn-xs" hidden>
+            Resumo do estado
+          </button>
+        </div>
+        <div id="inspector-body" class="inspector-body">
+          <p class="muted">Selecione um espaço e clique em um nó, relação, descritor ou materialidade.</p>
+        </div>
+      </aside>
+    </div>
+
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <dialog id="modal" class="modal" aria-labelledby="modal-title">
+      <div class="modal-inner">
+        <div class="modal-head">
+          <h3 id="modal-title">Detalhes</h3>
+          <button id="modal-close-btn" type="button" class="btn btn-ghost btn-sm">Fechar</button>
+        </div>
+        <div id="modal-body" class="modal-body"></div>
+      </div>
+    </dialog>
+  </body>
+</html>
+

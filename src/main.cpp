@@ -1,0 +1,149 @@
+#include "rrsw/http.hpp"
+#include "rrsw/server.hpp"
+#include "rrsw/upstream.hpp"
+
+#include <charconv>
+#include <csignal>
+#include <cstdint>
+#include <filesystem>
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#ifndef RRSW_DEFAULT_WEB_DIR
+#define RRSW_DEFAULT_WEB_DIR "./web"
+#endif
+
+#ifndef RRSW_VERSION
+#define RRSW_VERSION "0.1.0"
+#endif
+
+namespace {
+
+rrsw::server::WorkbenchServer* g_server = nullptr;
+
+extern "C" void handle_signal(int /*sig*/) {
+    if (g_server != nullptr) {
+        g_server->request_stop();
+    }
+}
+
+void print_usage() {
+    std::cout << "RRS-Workbench (rrsw) " << RRSW_VERSION << "\n"
+              << "Uso:\n"
+              << "  rrsw [opcoes]\n\n"
+              << "Opcoes:\n"
+              << "  --host <ip>               Endereco local de escuta (padrao: 127.0.0.1)\n"
+              << "  --port <porta>            Porta HTTP do Workbench (padrao: 8090)\n"
+              << "  --upstream <url>          URL da REST API do RRS-K (padrao: http://127.0.0.1:8080)\n"
+              << "  --web-dir <caminho>       Diretorio dos arquivos web (padrao: " << RRSW_DEFAULT_WEB_DIR << ")\n"
+              << "  --allow-mutations         Permite encaminhar mutacoes (/api/*) alem de bundles/import\n"
+              << "  --allow-remote-upstream   Permite apontar upstream para hosts nao-loopback\n"
+              << "  --version                 Exibe a versao\n"
+              << "  --help                    Exibe esta ajuda\n";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::string host = "127.0.0.1";
+    std::uint16_t port = 8090;
+    std::string upstream_raw = "http://127.0.0.1:8080";
+    std::filesystem::path web_dir = RRSW_DEFAULT_WEB_DIR;
+    bool allow_mutations = false;
+    bool allow_remote_upstream = false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string_view arg(argv[i]);
+        auto require_val = [&](std::string_view flag) -> std::string_view {
+            if (i + 1 >= argc) {
+                std::cerr << "Erro: opcao '" << flag << "' requer um valor.\n";
+                std::exit(2);
+            }
+            return std::string_view(argv[++i]);
+        };
+
+        if (arg == "--help" || arg == "-h") {
+            print_usage();
+            return 0;
+        }
+        if (arg == "--version" || arg == "-v") {
+            std::cout << "rrsw " << RRSW_VERSION << "\n";
+            return 0;
+        }
+        if (arg == "--host") {
+            host = std::string(require_val(arg));
+        } else if (arg == "--port") {
+            const auto v = require_val(arg);
+            unsigned long parsed_port = 0;
+            const auto [ptr, ec] = std::from_chars(v.data(), v.data() + v.size(), parsed_port);
+            if (ec != std::errc{} || ptr != v.data() + v.size() ||
+                parsed_port > std::numeric_limits<std::uint16_t>::max()) {
+                std::cerr << "Erro: porta invalida '" << v << "'.\n";
+                return 2;
+            }
+            port = static_cast<std::uint16_t>(parsed_port);
+        } else if (arg == "--upstream") {
+            upstream_raw = std::string(require_val(arg));
+        } else if (arg == "--web-dir") {
+            web_dir = std::filesystem::path(require_val(arg));
+        } else if (arg == "--allow-mutations") {
+            allow_mutations = true;
+        } else if (arg == "--allow-remote-upstream") {
+            allow_remote_upstream = true;
+        } else {
+            std::cerr << "Erro: opcao desconhecida '" << arg << "'. Use --help.\n";
+            return 2;
+        }
+    }
+
+    auto upstream = rrsw::http::parse_http_url(upstream_raw);
+    if (!upstream) {
+        std::cerr << "Erro em --upstream: " << upstream.error() << "\n";
+        return 2;
+    }
+    if (!allow_remote_upstream && !rrsw::http::is_loopback_host(upstream->host)) {
+        std::cerr << "Erro: host upstream '" << upstream->host
+                  << "' nao e loopback (use --allow-remote-upstream se intencional).\n";
+        return 2;
+    }
+    if (!std::filesystem::is_directory(web_dir)) {
+        std::cerr << "Erro: diretorio web nao encontrado: " << web_dir << "\n";
+        return 2;
+    }
+
+    rrsw::server::ServerConfig config{
+        .web_dir = std::move(web_dir),
+        .upstream = *upstream,
+        .allow_mutations = allow_mutations,
+        .allow_remote_upstream = allow_remote_upstream,
+        .version = RRSW_VERSION,
+    };
+
+    auto client = std::make_shared<rrsw::upstream::TcpUpstreamClient>();
+    rrsw::server::WorkbenchServer server(std::move(config), std::move(client));
+
+    const auto started = server.start(host, port);
+    if (!started) {
+        std::cerr << "Erro ao iniciar servidor: " << started.error() << "\n";
+        return 1;
+    }
+
+    g_server = &server;
+    std::signal(SIGINT, handle_signal);
+    std::signal(SIGTERM, handle_signal);
+
+    std::cout << "RRS-Workbench v" << RRSW_VERSION << "\n"
+              << "  URL:      http://" << host << ":" << *started << "\n"
+              << "  RRS-K:    " << upstream->to_string() << "\n"
+              << "  Modo:     " << (allow_mutations ? "read-write" : "read-first") << "\n"
+              << "  Web dir:  " << std::filesystem::weakly_canonical(web_dir).string() << "\n"
+              << std::flush;
+
+    server.serve_loop();
+    g_server = nullptr;
+    return 0;
+}
+

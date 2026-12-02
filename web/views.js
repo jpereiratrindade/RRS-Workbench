@@ -1,0 +1,1013 @@
+(() => {
+  "use strict";
+
+  const ORIGIN_PALETTE = [
+    "#1a7dc4",
+    "#14805e",
+    "#b86b11",
+    "#087f8c",
+    "#6b4fa1",
+    "#a84a64",
+  ];
+
+  function el(tag, attrs = {}, children = []) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "className") {
+        node.className = v;
+      } else if (k === "textContent") {
+        node.textContent = v;
+      } else if (k.startsWith("on") && typeof v === "function") {
+        node.addEventListener(k.slice(2).toLowerCase(), v);
+      } else if (k === "dataset" && typeof v === "object") {
+        for (const [dk, dv] of Object.entries(v)) {
+          node.dataset[dk] = dv;
+        }
+      } else if (v === true) {
+        node.setAttribute(k, "");
+      } else {
+        node.setAttribute(k, String(v));
+      }
+    }
+    for (const child of Array.isArray(children) ? children : [children]) {
+      if (child === null || child === undefined) continue;
+      node.appendChild(typeof child === "string" ? document.createTextNode(child) : child);
+    }
+    return node;
+  }
+
+  function svgEl(tag, attrs = {}) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== null && v !== undefined) {
+        node.setAttribute(k, String(v));
+      }
+    }
+    return node;
+  }
+
+  function truncate(text, maxLen = 42) {
+    if (!text) return "";
+    return text.length <= maxLen ? text : `${text.slice(0, maxLen - 1)}…`;
+  }
+
+  function getDescriptorsFor(state, targetId) {
+    return (state.descriptors || []).filter((d) => d.target_id === targetId);
+  }
+
+  function getIdentityLabel(state, identityId) {
+    const active = getDescriptorsFor(state, identityId).filter((d) => d.status === "active");
+    const preferredDims = ["denominacao", "titulo", "nome", "label"];
+    for (const dim of preferredDims) {
+      const hit = active.find((d) => d.dimension === dim && d.value);
+      if (hit) return truncate(hit.value, 44);
+    }
+    if (active.length > 0 && active[0].value) {
+      return truncate(active[0].value, 44);
+    }
+    return identityId;
+  }
+
+  function getResourceOrigins(state, resourceId) {
+    const originsMap = state.origins || {};
+    const list = originsMap[resourceId];
+    if (Array.isArray(list) && list.length > 0) {
+      return list.map((o) => o.space_id);
+    }
+    return [state.space_id];
+  }
+
+  function getPrimaryOrigin(state, resourceId) {
+    const origins = getResourceOrigins(state, resourceId);
+    return origins[0] || state.space_id;
+  }
+
+  function buildOriginColorMap(state) {
+    const seen = new Set();
+    for (const id of state.identities || []) {
+      seen.add(getPrimaryOrigin(state, id.id));
+    }
+    if (seen.size === 0 && state.space_id) {
+      seen.add(state.space_id);
+    }
+    const sorted = Array.from(seen).sort();
+    const map = new Map();
+    sorted.forEach((origin, idx) => {
+      map.set(origin, ORIGIN_PALETTE[idx % ORIGIN_PALETTE.length]);
+    });
+    return map;
+  }
+
+  function computeNetworkLayout(state, width, height, originColors) {
+    const identities = [...(state.identities || [])].sort((a, b) => a.id.localeCompare(b.id));
+    const n = identities.length;
+    const cx = width / 2;
+    const cy = height / 2;
+    const origins = Array.from(originColors.keys());
+    const pos = new Map();
+
+    identities.forEach((ident, idx) => {
+      const origin = getPrimaryOrigin(state, ident.id);
+      const oIdx = Math.max(0, origins.indexOf(origin));
+      const clusterAngle = (2 * Math.PI * oIdx) / Math.max(1, origins.length);
+      const clusterRadius = origins.length > 1 ? Math.min(width, height) * 0.2 : 0;
+      const localAngle = (2 * Math.PI * idx) / Math.max(1, n);
+      const localRadius = Math.min(width, height) * 0.26;
+      pos.set(ident.id, {
+        x: cx + clusterRadius * Math.cos(clusterAngle) + localRadius * Math.cos(localAngle),
+        y: cy + clusterRadius * Math.sin(clusterAngle) + localRadius * Math.sin(localAngle),
+        vx: 0,
+        vy: 0,
+      });
+    });
+
+    const links = [];
+    for (const r of state.relations || []) {
+      if (pos.has(r.source_id) && pos.has(r.target_id)) {
+        links.push({ a: r.source_id, b: r.target_id, ideal: 150 });
+      }
+    }
+    for (const c of state.correspondences || []) {
+      if (pos.has(c.left_resource_id) && pos.has(c.right_resource_id)) {
+        links.push({ a: c.left_resource_id, b: c.right_resource_id, ideal: 170 });
+      }
+    }
+
+    const iterations = 90;
+    for (let step = 0; step < iterations; step += 1) {
+      for (let i = 0; i < n; i += 1) {
+        for (let j = i + 1; j < n; j += 1) {
+          const p1 = pos.get(identities[i].id);
+          const p2 = pos.get(identities[j].id);
+          let dx = p2.x - p1.x;
+          let dy = p2.y - p1.y;
+          let dist = Math.hypot(dx, dy);
+          if (dist < 1) {
+            dx = 1;
+            dy = 0.5;
+            dist = Math.hypot(dx, dy);
+          }
+          const rep = 4200 / (dist * dist);
+          const fx = (dx / dist) * rep;
+          const fy = (dy / dist) * rep;
+          p1.vx -= fx;
+          p1.vy -= fy;
+          p2.vx += fx;
+          p2.vy += fy;
+        }
+      }
+
+      for (const link of links) {
+        const p1 = pos.get(link.a);
+        const p2 = pos.get(link.b);
+        const dx = p2.x - p1.x;
+        const dy = p2.y - p1.y;
+        const dist = Math.max(1, Math.hypot(dx, dy));
+        const force = (dist - link.ideal) * 0.04;
+        const fx = (dx / dist) * force;
+        const fy = (dy / dist) * force;
+        p1.vx += fx;
+        p1.vy += fy;
+        p2.vx -= fx;
+        p2.vy -= fy;
+      }
+
+      for (const ident of identities) {
+        const p = pos.get(ident.id);
+        p.vx += (cx - p.x) * 0.014;
+        p.vy += (cy - p.y) * 0.014;
+        p.x = Math.max(70, Math.min(width - 70, p.x + p.vx * 0.55));
+        p.y = Math.max(55, Math.min(height - 55, p.y + p.vy * 0.55));
+        p.vx *= 0.6;
+        p.vy *= 0.6;
+      }
+    }
+
+    return pos;
+  }
+
+  function renderNetworkView(container, ctx) {
+    const {
+      state,
+      uiState,
+      selection,
+      constituentFilterIds,
+      onSelect,
+    } = ctx;
+
+    const shell = el("div", { className: "network-shell" });
+
+    const searchInput = el("input", {
+      type: "search",
+      className: "search-input",
+      placeholder: "Filtrar nós ou relações…",
+      value: uiState.networkSearch,
+    });
+    const labelsToggle = el("input", {
+      type: "checkbox",
+      checked: uiState.showEdgeLabels,
+    });
+    const corrToggle = el("input", {
+      type: "checkbox",
+      checked: uiState.showCorrespondences,
+    });
+
+    const zoomOutBtn = el("button", { type: "button", className: "btn btn-ghost btn-xs", textContent: "−" });
+    const zoomResetBtn = el("button", { type: "button", className: "btn btn-ghost btn-xs", textContent: "100%" });
+    const zoomInBtn = el("button", { type: "button", className: "btn btn-ghost btn-xs", textContent: "+" });
+
+    const toolbar = el("div", { className: "view-toolbar" }, [
+      el("div", { className: "toolbar-group" }, [
+        searchInput,
+        el("label", { className: "toggle-label" }, [labelsToggle, "Rótulos de arestas"]),
+        el("label", { className: "toggle-label" }, [corrToggle, "Correspondências"]),
+      ]),
+      el("div", { className: "toolbar-group" }, [zoomOutBtn, zoomResetBtn, zoomInBtn]),
+    ]);
+
+    const svgWrap = el("div", { className: "svg-wrap" });
+    const width = 920;
+    const height = 560;
+    const svg = svgEl("svg", {
+      class: "network-svg",
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      "aria-label": `Grafo relacional de ${state.state_id}`,
+    });
+
+    const defs = svgEl("defs");
+    const marker = svgEl("marker", {
+      id: "arrow-rel",
+      viewBox: "0 0 10 10",
+      refX: "23",
+      refY: "5",
+      markerWidth: "6",
+      markerHeight: "6",
+      orient: "auto-start-reverse",
+    });
+    marker.appendChild(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "#6f869c" }));
+    defs.appendChild(marker);
+    svg.appendChild(defs);
+
+    const originColors = buildOriginColorMap(state);
+    if (!uiState.nodePositions.has(state.state_id)) {
+      uiState.nodePositions.set(
+        state.state_id,
+        computeNetworkLayout(state, width, height, originColors)
+      );
+    }
+    const positions = uiState.nodePositions.get(state.state_id);
+
+    const viewport = svgEl("g");
+    svg.appendChild(viewport);
+
+    function applyTransform() {
+      const { x, y, scale } = uiState.viewport;
+      viewport.setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
+    }
+    applyTransform();
+
+    const edgeLayer = svgEl("g");
+    const nodeLayer = svgEl("g");
+    viewport.appendChild(edgeLayer);
+    viewport.appendChild(nodeLayer);
+
+    const query = uiState.networkSearch.trim().toLowerCase();
+
+    function matchesSearch(ident) {
+      if (!query) return true;
+      const label = getIdentityLabel(state, ident.id).toLowerCase();
+      return ident.id.toLowerCase().includes(query) || label.includes(query);
+    }
+
+    function isHighlightedId(id) {
+      if (constituentFilterIds && !constituentFilterIds.has(id)) {
+        return false;
+      }
+      if (!query) return true;
+      const ident = (state.identities || []).find((x) => x.id === id);
+      return ident ? matchesSearch(ident) : id.toLowerCase().includes(query);
+    }
+
+    const edgeRefs = [];
+
+    function renderEdges() {
+      edgeLayer.innerHTML = "";
+      edgeRefs.length = 0;
+
+      for (const rel of state.relations || []) {
+        const p1 = positions.get(rel.source_id);
+        const p2 = positions.get(rel.target_id);
+        if (!p1 || !p2) continue;
+
+        const isSel = selection && selection.type === "relation" && selection.id === rel.id;
+        const dim =
+          (constituentFilterIds && !constituentFilterIds.has(rel.id) &&
+            !(constituentFilterIds.has(rel.source_id) && constituentFilterIds.has(rel.target_id))) ||
+          (query &&
+            !rel.kind.toLowerCase().includes(query) &&
+            !rel.id.toLowerCase().includes(query) &&
+            !isHighlightedId(rel.source_id) &&
+            !isHighlightedId(rel.target_id));
+
+        const line = svgEl("line", {
+          x1: p1.x,
+          y1: p1.y,
+          x2: p2.x,
+          y2: p2.y,
+          class: `edge-line${isSel ? " selected" : ""}${dim ? " dimmed" : ""}`,
+          "marker-end": "url(#arrow-rel)",
+        });
+        line.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          onSelect({ type: "relation", id: rel.id, data: rel });
+        });
+        edgeLayer.appendChild(line);
+
+        let textEl = null;
+        if (uiState.showEdgeLabels && !dim) {
+          textEl = svgEl("text", {
+            x: (p1.x + p2.x) / 2,
+            y: (p1.y + p2.y) / 2 - 5,
+            "text-anchor": "middle",
+            class: "edge-label",
+          });
+          textEl.textContent = truncate(rel.kind, 26);
+          edgeLayer.appendChild(textEl);
+        }
+
+        edgeRefs.push({
+          source: rel.source_id,
+          target: rel.target_id,
+          line,
+          textEl,
+        });
+      }
+
+      if (uiState.showCorrespondences) {
+        for (const corr of state.correspondences || []) {
+          const p1 = positions.get(corr.left_resource_id);
+          const p2 = positions.get(corr.right_resource_id);
+          if (!p1 || !p2) continue;
+
+          const isSel =
+            selection && selection.type === "correspondence" && selection.id === corr.id;
+          const dim =
+            query &&
+            !corr.kind.toLowerCase().includes(query) &&
+            !isHighlightedId(corr.left_resource_id) &&
+            !isHighlightedId(corr.right_resource_id);
+
+          const line = svgEl("line", {
+            x1: p1.x,
+            y1: p1.y,
+            x2: p2.x,
+            y2: p2.y,
+            class: `edge-line corr-line${isSel ? " selected" : ""}${dim ? " dimmed" : ""}`,
+          });
+          line.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            onSelect({ type: "correspondence", id: corr.id, data: corr });
+          });
+          edgeLayer.appendChild(line);
+
+          let textEl = null;
+          if (uiState.showEdgeLabels && !dim) {
+            textEl = svgEl("text", {
+              x: (p1.x + p2.x) / 2,
+              y: (p1.y + p2.y) / 2 + 12,
+              "text-anchor": "middle",
+              class: "edge-label",
+            });
+            textEl.textContent = truncate(corr.kind, 26);
+            edgeLayer.appendChild(textEl);
+          }
+
+          edgeRefs.push({
+            source: corr.left_resource_id,
+            target: corr.right_resource_id,
+            line,
+            textEl,
+          });
+        }
+      }
+    }
+
+    function updateEdgeCoords() {
+      for (const ref of edgeRefs) {
+        const p1 = positions.get(ref.source);
+        const p2 = positions.get(ref.target);
+        if (!p1 || !p2) continue;
+        ref.line.setAttribute("x1", p1.x);
+        ref.line.setAttribute("y1", p1.y);
+        ref.line.setAttribute("x2", p2.x);
+        ref.line.setAttribute("y2", p2.y);
+        if (ref.textEl) {
+          ref.textEl.setAttribute("x", (p1.x + p2.x) / 2);
+          ref.textEl.setAttribute("y", (p1.y + p2.y) / 2 - 5);
+        }
+      }
+    }
+
+    function renderNodes() {
+      nodeLayer.innerHTML = "";
+      for (const ident of state.identities || []) {
+        const p = positions.get(ident.id);
+        if (!p) continue;
+        const origin = getPrimaryOrigin(state, ident.id);
+        const color = originColors.get(origin) || "#1a7dc4";
+        const isSel = selection && selection.type === "identity" && selection.id === ident.id;
+        const dim = !isHighlightedId(ident.id);
+
+        const g = svgEl("g", {
+          transform: `translate(${p.x} ${p.y})`,
+          class: `node-group${isSel ? " selected" : ""}${dim ? " dimmed" : ""}`,
+        });
+
+        const circle = svgEl("circle", {
+          r: 17,
+          fill: color,
+          class: "node-circle",
+        });
+        const idText = svgEl("text", {
+          y: 30,
+          "text-anchor": "middle",
+          class: "node-id",
+        });
+        idText.textContent = ident.id;
+
+        const capText = svgEl("text", {
+          y: 43,
+          "text-anchor": "middle",
+          class: "node-caption",
+        });
+        capText.textContent = truncate(getIdentityLabel(state, ident.id), 28);
+
+        g.appendChild(circle);
+        g.appendChild(idText);
+        g.appendChild(capText);
+
+        let dragged = false;
+        g.addEventListener("pointerdown", (ev) => {
+          ev.stopPropagation();
+          dragged = false;
+          const startX = ev.clientX;
+          const startY = ev.clientY;
+          const origX = p.x;
+          const origY = p.y;
+
+          const onMove = (moveEv) => {
+            const dx = (moveEv.clientX - startX) / uiState.viewport.scale;
+            const dy = (moveEv.clientY - startY) / uiState.viewport.scale;
+            if (Math.hypot(dx, dy) > 3) dragged = true;
+            p.x = origX + dx;
+            p.y = origY + dy;
+            g.setAttribute("transform", `translate(${p.x} ${p.y})`);
+            updateEdgeCoords();
+          };
+          const onUp = () => {
+            window.removeEventListener("pointermove", onMove);
+            window.removeEventListener("pointerup", onUp);
+            if (!dragged) {
+              onSelect({ type: "identity", id: ident.id, data: ident });
+            }
+          };
+          window.addEventListener("pointermove", onMove);
+          window.addEventListener("pointerup", onUp);
+        });
+
+        nodeLayer.appendChild(g);
+      }
+    }
+
+    renderEdges();
+    renderNodes();
+
+    // Pan & Zoom
+    svg.addEventListener("pointerdown", (ev) => {
+      if (ev.target !== svg) return;
+      svg.classList.add("panning");
+      const startX = ev.clientX;
+      const startY = ev.clientY;
+      const origVx = uiState.viewport.x;
+      const origVy = uiState.viewport.y;
+
+      const onMove = (moveEv) => {
+        uiState.viewport.x = origVx + (moveEv.clientX - startX);
+        uiState.viewport.y = origVy + (moveEv.clientY - startY);
+        applyTransform();
+      };
+      const onUp = () => {
+        svg.classList.remove("panning");
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+    });
+
+    svg.addEventListener(
+      "wheel",
+      (ev) => {
+        ev.preventDefault();
+        const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+        uiState.viewport.scale = Math.max(0.35, Math.min(2.6, uiState.viewport.scale * factor));
+        applyTransform();
+      },
+      { passive: false }
+    );
+
+    zoomInBtn.addEventListener("click", () => {
+      uiState.viewport.scale = Math.min(2.6, uiState.viewport.scale * 1.18);
+      applyTransform();
+    });
+    zoomOutBtn.addEventListener("click", () => {
+      uiState.viewport.scale = Math.max(0.35, uiState.viewport.scale * 0.85);
+      applyTransform();
+    });
+    zoomResetBtn.addEventListener("click", () => {
+      uiState.viewport = { x: 0, y: 0, scale: 1 };
+      applyTransform();
+    });
+
+    searchInput.addEventListener("input", () => {
+      uiState.networkSearch = searchInput.value;
+      renderNetworkView(container, ctx);
+    });
+    labelsToggle.addEventListener("change", () => {
+      uiState.showEdgeLabels = labelsToggle.checked;
+      renderNetworkView(container, ctx);
+    });
+    corrToggle.addEventListener("change", () => {
+      uiState.showCorrespondences = corrToggle.checked;
+      renderNetworkView(container, ctx);
+    });
+
+    const legend = el("div", { className: "network-legend" });
+    for (const [origin, color] of originColors.entries()) {
+      legend.appendChild(
+        el("span", { className: "legend-item" }, [
+          el("span", { className: "legend-swatch", style: `background:${color}` }),
+          origin,
+        ])
+      );
+    }
+    if ((state.correspondences || []).length > 0) {
+      legend.appendChild(
+        el("span", { className: "legend-item" }, ["--- correspondência"])
+      );
+    }
+
+    svgWrap.appendChild(svg);
+    svgWrap.appendChild(legend);
+    shell.appendChild(toolbar);
+    shell.appendChild(svgWrap);
+    container.replaceChildren(shell);
+  }
+
+  function renderMatrixView(container, ctx) {
+    const { state, uiState, constituentFilterIds, onSelect } = ctx;
+
+    const panel = el("div", { className: "card-panel" });
+    const modeSelect = el("select", { className: "search-input" }, [
+      el("option", { value: "relations", textContent: "Relações direcionadas" }),
+      el("option", { value: "correspondences", textContent: "Correspondências entre espaços" }),
+      el("option", { value: "materialities", textContent: "Materialidades compartilhadas" }),
+    ]);
+    modeSelect.value = uiState.matrixMode;
+    modeSelect.addEventListener("change", () => {
+      uiState.matrixMode = modeSelect.value;
+      renderMatrixView(container, ctx);
+    });
+
+    panel.appendChild(
+      el("div", { className: "view-toolbar" }, [
+        el("div", { className: "toolbar-group" }, [
+          el("strong", { textContent: "Modo da matriz:" }),
+          modeSelect,
+        ]),
+        el("span", {
+          className: "muted-small",
+          textContent: "Passe o mouse para alinhar linha/coluna; clique em uma célula para inspecionar.",
+        }),
+      ])
+    );
+
+    const identities = [...(state.identities || [])]
+      .filter((id) => !constituentFilterIds || constituentFilterIds.has(id.id))
+      .sort((a, b) => {
+        const oa = getPrimaryOrigin(state, a.id);
+        const ob = getPrimaryOrigin(state, b.id);
+        if (oa !== ob) return oa.localeCompare(ob);
+        return a.id.localeCompare(b.id);
+      });
+
+    if (identities.length === 0) {
+      panel.appendChild(
+        el("div", { className: "matrix-scroll" }, [
+          el("p", { className: "muted", textContent: "Sem identidades neste recorte." }),
+        ])
+      );
+      container.replaceChildren(panel);
+      return;
+    }
+
+    const table = el("table", { className: "matrix-table" });
+    const theadRow = el("tr", {}, [el("th", { textContent: "Origem \\ Destino" })]);
+    identities.forEach((colId) => {
+      theadRow.appendChild(
+        el("th", {
+          textContent: colId.id,
+          title: `${colId.id} · ${getIdentityLabel(state, colId.id)}`,
+        })
+      );
+    });
+    table.appendChild(el("thead", {}, theadRow));
+
+    const tbody = el("tbody");
+    identities.forEach((rowId, rIdx) => {
+      const tr = el("tr");
+      tr.appendChild(
+        el("th", {
+          textContent: `${rowId.id} (${getPrimaryOrigin(state, rowId.id)})`,
+          title: getIdentityLabel(state, rowId.id),
+        })
+      );
+
+      identities.forEach((colId, cIdx) => {
+        const td = el("td");
+        if (uiState.matrixMode === "relations") {
+          const hits = (state.relations || []).filter(
+            (r) => r.source_id === rowId.id && r.target_id === colId.id
+          );
+          if (hits.length > 0) {
+            td.className = "matrix-cell-active";
+            td.textContent = String(hits.length);
+            td.title = hits.map((h) => `${h.id}: ${h.kind}`).join("\n");
+            td.addEventListener("click", () =>
+              onSelect({ type: "relation", id: hits[0].id, data: hits[0] })
+            );
+          } else {
+            td.textContent = "·";
+          }
+        } else if (uiState.matrixMode === "correspondences") {
+          const hits = (state.correspondences || []).filter(
+            (c) =>
+              (c.left_resource_id === rowId.id && c.right_resource_id === colId.id) ||
+              (c.right_resource_id === rowId.id && c.left_resource_id === colId.id)
+          );
+          if (hits.length > 0) {
+            td.className = "matrix-cell-corr";
+            td.textContent = String(hits.length);
+            td.title = hits.map((h) => `${h.id}: ${h.kind}`).join("\n");
+            td.addEventListener("click", () =>
+              onSelect({ type: "correspondence", id: hits[0].id, data: hits[0] })
+            );
+          } else {
+            td.textContent = "·";
+          }
+        } else {
+          if (rowId.id === colId.id) {
+            td.textContent = "—";
+          } else {
+            const mA = new Set((rowId.provenance && rowId.provenance.materiality_ids) || []);
+            const mB = (colId.provenance && colId.provenance.materiality_ids) || [];
+            const shared = mB.filter((m) => mA.has(m));
+            if (shared.length > 0) {
+              td.className = "matrix-cell-shared";
+              td.textContent = String(shared.length);
+              td.title = `Materialidades compartilhadas: ${shared.join(", ")}`;
+              td.addEventListener("click", () =>
+                onSelect({
+                  type: "shared-materialities",
+                  id: `${rowId.id}↔${colId.id}`,
+                  data: { left: rowId, right: colId, materialityIds: shared },
+                })
+              );
+            } else {
+              td.textContent = "·";
+            }
+          }
+        }
+
+        td.addEventListener("mouseenter", () => {
+          tr.classList.add("matrix-row-hover");
+          for (const row of tbody.rows) {
+            if (row.cells[cIdx + 1]) row.cells[cIdx + 1].classList.add("matrix-col-hover");
+          }
+        });
+        td.addEventListener("mouseleave", () => {
+          tr.classList.remove("matrix-row-hover");
+          for (const row of tbody.rows) {
+            if (row.cells[cIdx + 1]) row.cells[cIdx + 1].classList.remove("matrix-col-hover");
+          }
+        });
+
+        tr.appendChild(td);
+      });
+
+      tbody.appendChild(tr);
+      void rIdx;
+    });
+
+    table.appendChild(tbody);
+    panel.appendChild(el("div", { className: "matrix-scroll" }, table));
+    container.replaceChildren(panel);
+  }
+
+  function renderDescriptorsView(container, ctx) {
+    const { state, uiState, constituentFilterIds, onSelect } = ctx;
+    const panel = el("div", { className: "card-panel" });
+
+    const dimensions = Array.from(
+      new Set((state.descriptors || []).map((d) => d.dimension))
+    ).sort();
+
+    const dimSelect = el("select", { className: "search-input" }, [
+      el("option", { value: "", textContent: "Todas as dimensões" }),
+      ...dimensions.map((dim) => el("option", { value: dim, textContent: dim })),
+    ]);
+    dimSelect.value = uiState.descriptorDimension;
+
+    const statusSelect = el("select", { className: "search-input" }, [
+      el("option", { value: "active", textContent: "Somente ativos" }),
+      el("option", { value: "all", textContent: "Todos os status" }),
+    ]);
+    statusSelect.value = uiState.descriptorStatus;
+
+    const queryInput = el("input", {
+      type: "search",
+      className: "search-input",
+      placeholder: "Buscar por valor, alvo ou ID…",
+      value: uiState.descriptorSearch,
+    });
+
+    dimSelect.addEventListener("change", () => {
+      uiState.descriptorDimension = dimSelect.value;
+      renderDescriptorsView(container, ctx);
+    });
+    statusSelect.addEventListener("change", () => {
+      uiState.descriptorStatus = statusSelect.value;
+      renderDescriptorsView(container, ctx);
+    });
+    queryInput.addEventListener("input", () => {
+      uiState.descriptorSearch = queryInput.value;
+      renderDescriptorsView(container, ctx);
+    });
+
+    const q = uiState.descriptorSearch.trim().toLowerCase();
+    const filtered = (state.descriptors || []).filter((d) => {
+      if (constituentFilterIds && !constituentFilterIds.has(d.id) && !constituentFilterIds.has(d.target_id)) {
+        return false;
+      }
+      if (uiState.descriptorDimension && d.dimension !== uiState.descriptorDimension) {
+        return false;
+      }
+      if (uiState.descriptorStatus === "active" && d.status !== "active") {
+        return false;
+      }
+      if (q) {
+        const hay = `${d.id} ${d.target_id} ${d.dimension} ${d.value}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    panel.appendChild(
+      el("div", { className: "view-toolbar" }, [
+        el("div", { className: "toolbar-group" }, [dimSelect, statusSelect, queryInput]),
+        el("span", { className: "muted-small", textContent: `${filtered.length} descritor(es)` }),
+      ])
+    );
+
+    const tbody = el("tbody");
+    for (const d of filtered) {
+      const targetBtn = el("button", {
+        type: "button",
+        className: "link-btn mono",
+        textContent: d.target_id,
+        onClick: () => {
+          const ident = (state.identities || []).find((i) => i.id === d.target_id);
+          if (ident) {
+            onSelect({ type: "identity", id: ident.id, data: ident });
+          } else {
+            onSelect({ type: "descriptor", id: d.id, data: d });
+          }
+        },
+      });
+      const idBtn = el("button", {
+        type: "button",
+        className: "link-btn mono",
+        textContent: d.id,
+        onClick: () => onSelect({ type: "descriptor", id: d.id, data: d }),
+      });
+
+      tbody.appendChild(
+        el("tr", {}, [
+          el("td", {}, idBtn),
+          el("td", {}, targetBtn),
+          el("td", { className: "mono", textContent: d.dimension }),
+          el("td", { textContent: d.value }),
+          el("td", { className: "mono", textContent: d.status }),
+          el("td", { className: "mono", textContent: d.supersedes || "—" }),
+          el("td", { className: "mono", textContent: getPrimaryOrigin(state, d.id) }),
+        ])
+      );
+    }
+
+    const table = el("table", { className: "data-table" }, [
+      el(
+        "thead",
+        {},
+        el("tr", {}, [
+          el("th", { textContent: "ID" }),
+          el("th", { textContent: "Alvo" }),
+          el("th", { textContent: "Dimensão" }),
+          el("th", { textContent: "Valor" }),
+          el("th", { textContent: "Status" }),
+          el("th", { textContent: "Supersedes" }),
+          el("th", { textContent: "Origem" }),
+        ])
+      ),
+      tbody,
+    ]);
+
+    panel.appendChild(el("div", { className: "data-table-wrap" }, table));
+    container.replaceChildren(panel);
+  }
+
+  function renderTrajectoryView(container, ctx) {
+    const { state, trajectory, onSelectRevision } = ctx;
+    const panel = el("div", { className: "card-panel" });
+
+    panel.appendChild(
+      el("div", { className: "view-toolbar" }, [
+        el("strong", { textContent: `Trajetória de ${state.space_id}` }),
+        el("span", {
+          className: "muted-small",
+          textContent: `${trajectory.length} estado(s) constituído(s). Clique para recuperar um estado.`,
+        }),
+      ])
+    );
+
+    const list = el("div", { className: "trajectory-list" });
+    for (const item of trajectory) {
+      const isActive = item.state_id === state.state_id;
+      const btn = el(
+        "button",
+        {
+          type: "button",
+          className: `trajectory-item${isActive ? " active" : ""}`,
+          onClick: () => onSelectRevision(item.state_id),
+        },
+        [
+          el("div", {}, [
+            el("strong", { className: "mono", textContent: item.state_id }),
+            " · ",
+            el("span", { textContent: item.operation }),
+          ]),
+          el("div", { className: "muted-small mono" }, [
+            `seq #${item.transition_seq} · ${truncate(item.state_digest, 18)}`,
+          ]),
+        ]
+      );
+      list.appendChild(btn);
+    }
+
+    panel.appendChild(list);
+    container.replaceChildren(panel);
+  }
+
+  function renderCompareView(container, ctx) {
+    const { state, spaces, uiState, onSelectCompare } = ctx;
+    const panel = el("div", { className: "card-panel" });
+
+    const options = spaces.map((sp) => ({
+      value: sp.head_state_id,
+      label: `${sp.space_id} (${sp.head_state_id})`,
+    }));
+    if (!options.some((o) => o.value === state.state_id)) {
+      options.unshift({ value: state.state_id, label: `${state.state_id} (ativo)` });
+    }
+
+    const selectA = el(
+      "select",
+      { className: "search-input" },
+      options.map((o) => el("option", { value: o.value, textContent: o.label }))
+    );
+    const selectB = el(
+      "select",
+      { className: "search-input" },
+      options.map((o) => el("option", { value: o.value, textContent: o.label }))
+    );
+    selectA.value = uiState.compareLeftId || options[0]?.value || "";
+    selectB.value = uiState.compareRightId || options[1]?.value || options[0]?.value || "";
+
+    selectA.addEventListener("change", () =>
+      onSelectCompare(selectA.value, selectB.value)
+    );
+    selectB.addEventListener("change", () =>
+      onSelectCompare(selectA.value, selectB.value)
+    );
+
+    panel.appendChild(
+      el("div", { className: "view-toolbar" }, [
+        el("div", { className: "toolbar-group" }, [
+          el("strong", { textContent: "Estado A:" }),
+          selectA,
+          el("strong", { textContent: "Estado B:" }),
+          selectB,
+        ]),
+      ])
+    );
+
+    const stA = uiState.compareStates.get(selectA.value);
+    const stB = uiState.compareStates.get(selectB.value);
+
+    if (!stA || !stB) {
+      panel.appendChild(
+        el("div", { className: "compare-grid" }, [
+          el("p", { className: "muted", textContent: "Carregando estados para comparação…" }),
+        ])
+      );
+      container.replaceChildren(panel);
+      return;
+    }
+
+    const summaryCard = (label, st) =>
+      el("div", { className: "compare-box" }, [
+        el("h4", { className: "mono", textContent: `${label}: ${st.state_id}` }),
+        el("p", { className: "muted-small", textContent: `Digest: ${truncate(st.state_digest, 24)}` }),
+        el("div", { className: "pill-list" }, [
+          el("span", { className: "tag", textContent: `${(st.identities || []).length} identidades` }),
+          el("span", { className: "tag", textContent: `${(st.descriptors || []).length} descritores` }),
+          el("span", { className: "tag", textContent: `${(st.relations || []).length} relações` }),
+          el("span", { className: "tag", textContent: `${(st.materialities || []).length} materialidades` }),
+          el("span", { className: "tag", textContent: `${(st.correspondences || []).length} correspondências` }),
+        ]),
+      ]);
+
+    panel.appendChild(el("div", { className: "compare-grid" }, [summaryCard("A", stA), summaryCard("B", stB)]));
+
+    const idsA = new Set((stA.identities || []).map((i) => i.id));
+    const idsB = new Set((stB.identities || []).map((i) => i.id));
+    const commonIds = Array.from(idsA).filter((id) => idsB.has(id)).sort();
+    const onlyA = Array.from(idsA).filter((id) => !idsB.has(id)).sort();
+    const onlyB = Array.from(idsB).filter((id) => !idsA.has(id)).sort();
+
+    const matDigA = new Map((stA.materialities || []).map((m) => [m.digest, m]));
+    const sharedMatDigests = (stB.materialities || [])
+      .filter((m) => matDigA.has(m.digest))
+      .map((m) => `${matDigA.get(m.digest).id} = ${m.id}`);
+
+    const dimsA = new Set((stA.descriptors || []).map((d) => d.dimension));
+    const dimsB = new Set((stB.descriptors || []).map((d) => d.dimension));
+    const commonDims = Array.from(dimsA).filter((d) => dimsB.has(d)).sort();
+
+    const corrs = [...(stA.correspondences || []), ...(stB.correspondences || [])];
+    const uniqueCorrs = Array.from(new Map(corrs.map((c) => [c.id, c])).values());
+
+    const makeSection = (title, items, tagClass) =>
+      el("div", { className: "compare-section" }, [
+        el("h4", { textContent: `${title} (${items.length})` }),
+        items.length === 0
+          ? el("p", { className: "muted-small", textContent: "Nenhum." })
+          : el(
+              "div",
+              { className: "pill-list" },
+              items.map((txt) => el("span", { className: `tag ${tagClass}`, textContent: txt }))
+            ),
+      ]);
+
+    panel.appendChild(makeSection("Identidades comuns", commonIds, "tag-shared"));
+    panel.appendChild(makeSection(`Exclusivas de ${stA.state_id}`, onlyA, "tag-a"));
+    panel.appendChild(makeSection(`Exclusivas de ${stB.state_id}`, onlyB, "tag-b"));
+    panel.appendChild(makeSection("Materialidades com mesmo digest SHA-256", sharedMatDigests, "tag-shared"));
+    panel.appendChild(makeSection("Dimensões de descritores em comum", commonDims, ""));
+    panel.appendChild(
+      makeSection(
+        "Correspondências explícitas registradas",
+        uniqueCorrs.map((c) => `${c.id}: ${c.left_resource_id} ↔ ${c.right_resource_id} (${c.kind})`),
+        "tag-shared"
+      )
+    );
+
+    container.replaceChildren(panel);
+  }
+
+  window.RRSWViews = {
+    el,
+    truncate,
+    getIdentityLabel,
+    getDescriptorsFor,
+    getResourceOrigins,
+    getPrimaryOrigin,
+    renderNetworkView,
+    renderMatrixView,
+    renderDescriptorsView,
+    renderTrajectoryView,
+    renderCompareView,
+  };
+})();
+

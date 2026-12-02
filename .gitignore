@@ -1,0 +1,10 @@
+build/
+*.o
+*.a
+*.so
+.cache/
+.DS_Store
+*.swp
+*.swo
+*~
+

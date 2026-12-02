@@ -1,0 +1,78 @@
+# Arquitetura Experimental — RRS-Workbench (RRS-W)
+
+**Versão:** 0.1.0  
+**Data:** 02/12/2026  
+**Contrato consumido:** `rrsk/0.1` (REST API local do `RRS-K`)
+
+## 1. Arquitetura Híbrida Proposta
+
+O **RRS-Workbench (RRS-W)** adota uma arquitetura híbrida que preserva a identidade tecnológica do ecossistema em **C++26** para processamento, composição e adaptação local, combinada com tecnologias web leves (**HTML5 + CSS3 + JavaScript + SVG/Canvas**) para exploração visual interativa.
+
+| Componente      | Tecnologia              | Finalidade                                         |
+| --------------- | ----------------------- | -------------------------------------------------- |
+| Núcleo do RRS-W | **C++26**               | Adaptador local e futuras estratégias de utilização |
+| Interface       | HTML5 + CSS3            | Organização visual e inspeção                    |
+| Interatividade  | JavaScript (vanilla)    | Manipulação, navegação e perspectivas              |
+| Visualizações   | SVG (e Canvas/D3 quando necessário) | Redes, matrizes, trajetórias e comparações |
+| Comunicação     | REST API + JSON         | Consumo exclusivo do contrato público `rrsk/0.1`   |
+| Compilação      | CMake + Ninja           | Padronização de build e testes                     |
+| Versionamento   | GitHub + CI/CD          | Continuidade e verificação contínua                |
+
+## 2. Distinção de Responsabilidades (`RRS-K` vs `RRS-W`)
+
+| RRS-K (Kernel)               | RRS-W (Workbench)              |
+| ---------------------------- | ------------------------------ |
+| Mecanismos fundamentais      | Estratégias de utilização      |
+| Preservação dos invariantes  | Experimentação de algoritmos   |
+| Constituição de espaços      | Exploração dos espaços         |
+| Integridade estrutural       | Investigação do conhecimento   |
+| Independência semântica      | Contextualização               |
+| Representação persistente    | Perspectivas de visualização   |
+
+## 3. Contrato REST Consumido (`rrsk/0.1`)
+
+O `rrsw` atua como adaptador local mínimo: serve os arquivos estáticos em `web/` e encaminha requisições `/api/*` para uma instância local em execução do `RRS-K` (`rrsk serve`), preservando integralmente códigos HTTP, cabeçalhos de conteúdo e envelopes JSON retornados pelo kernel.
+
+### Endpoints utilizados no incremento v0.1.0
+
+- **Saúde e integridade do store**
+  - `GET /health` → status do processo `RRS-K` (envelope direto: `{ contract, ok, status }`)
+  - `GET /v0.1/verify` → verificação estrutural e replay (`{ contract, ok, store_format, digest_scheme, invariants, replay, ... }`)
+  - `GET /v0.1/migrations` → registros de migração do store
+- **Exploração de espaços e estados**
+  - `GET /v0.1/spaces` → lista de espaços (`space_id`, `head_state_id`, `revisions`)
+  - `GET /v0.1/spaces/{space_id}` → estado atual (`head`) completo
+  - `GET /v0.1/spaces/{space_id}/trajectory` → histórico de revisões do espaço
+  - `GET /v0.1/states/{state_id}` → estado histórico completo
+  - `GET /v0.1/states/{state_id}/provenance/{resource_id}` → proveniência, origens e materialidades resolvidas
+  - `GET /v0.1/states/{state_id}/constituents/{origin_space_id}` → projeção de recursos por espaço constituinte
+- **Portabilidade (`SpaceBundle`)**
+  - `GET /v0.1/spaces/{space_id}/bundle` → exportação portátil de espaço e dependências
+  - `POST /v0.1/bundles/import` → importação portátil de `SpaceBundle`
+
+## 4. Política *Read-First* no Incremento v0.1.0
+
+Por padrão, o adaptador `rrsw` opera em modo **`read-first`**:
+
+- Permite todas as requisições `GET /api/*` (exploração e exportação de `SpaceBundle`).
+- Permite `POST /api/v0.1/bundles/import` (portabilidade explícita via `SpaceBundle`).
+- Bloqueia demais operações mutantes (`POST`, `PUT`, `PATCH`, `DELETE` sob `/api/*`) com HTTP `405 Method Not Allowed`, a menos que o usuário habilite explicitamente `--allow-mutations`.
+- Aceita troca dinâmica da instância `RRS-K` conectada via `POST /workbench/upstream` (restrita a endereços *loopback* `127.0.0.1` / `localhost`, salvo `--allow-remote-upstream`).
+
+## 5. O que foi evitado intencionalmente
+
+- Sem React, Electron, Node.js como backend ou dependências externas/CDN.
+- Sem banco de dados paralelo ou cache persistente próprio no Workbench.
+- Sem replicação da lógica de verificação, hash, replay ou constituição do kernel.
+- Sem dependência de LLM.
+- Sem algoritmos C++ especulativos no `RRS-W` antes de sua necessidade emergir da experimentação real.
+
+## 6. Registro Vivo de Insuficiências Observadas
+
+> O consumidor passa a ser também um instrumento experimental de descoberta das insuficiências do kernel.
+
+| Data | Fenômeno observado | Classificação | Onde resolver | Estado |
+| ---- | ------------------ | ------------- | ------------- | ------ |
+| 02/12/2026 | `RestServer` do `RRS-K` não envia cabeçalhos CORS para origens locais distintas | Esperado pela separação | **Workbench** (adaptador local `/api/*`) | Resolvido no `rrsw` |
+| 02/12/2026 | `/health` e `/v0.1/verify` retornam campos na raiz enquanto `/v0.1/*` usam `{ contract, ok, op, result }` | Observação de contrato | **Workbench** / avaliar padronização futura no `RRS-K` | Tratado em `web/api.js` |
+| 02/12/2026 | Store legado (`rrsk-store/0.1`) permite leitura completa, mas rejeita `export_space_bundle` e `import_space_bundle` com `409 MIGRATION_REQUIRED` | Comportamento intencional do `RRS-K` v0.2.1 | **RRS-K** (migração explícita via `rrsk migrate-store`) | Preservado e exibido na UI |
