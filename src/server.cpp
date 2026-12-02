@@ -1,4 +1,5 @@
 #include "rrsw/server.hpp"
+#include "rrsw/json.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -215,7 +216,11 @@ struct ActiveConnectionGuard {
 
 WorkbenchRouter::WorkbenchRouter(
     ServerConfig config, std::shared_ptr<upstream::UpstreamClient> upstream_client)
-    : config_(std::move(config)), upstream_client_(std::move(upstream_client)) {}
+    : config_(std::move(config)),
+      upstream_client_(std::move(upstream_client)),
+      proposal_store_(config_.ingest_dir.empty()
+                          ? (std::filesystem::temp_directory_path() / "rrsw-ingest")
+                          : config_.ingest_dir) {}
 
 http::ParsedUrl WorkbenchRouter::current_upstream() const {
     std::lock_guard lock(mu_);
@@ -231,14 +236,29 @@ http::HttpResponse WorkbenchRouter::build_info_response(const http::ParsedUrl& u
     resp.headers.emplace("Connection", "close");
     apply_security_headers(resp);
 
-    const std::string_view mode =
-        config_.allow_mutations ? "read-write" : (config_.allow_import ? "read+import" : "read-only");
     const bool effective_allow_import = config_.allow_import || config_.allow_mutations;
+    const bool effective_allow_ingest = config_.allow_ingest || config_.allow_mutations;
+    const bool ingest_ready = effective_allow_ingest && !config_.rrsk_bin.empty() &&
+                              (::access(config_.rrsk_bin.c_str(), X_OK) == 0);
+
+    std::string_view mode = "read-only";
+    if (config_.allow_mutations) {
+        mode = "read-write";
+    } else if (config_.allow_import && config_.allow_ingest) {
+        mode = "read+import+ingest";
+    } else if (config_.allow_import) {
+        mode = "read+import";
+    } else if (config_.allow_ingest) {
+        mode = "read+ingest";
+    }
+
     resp.body = std::format(
-        "{{\"ok\":true,\"version\":\"{}\",\"mode\":\"{}\",\"allow_import\":{},\"allow_mutations\":{},\"allow_remote_upstream\":{},\"max_body_bytes\":{},\"upstream_url\":\"{}\"}}\n",
+        "{{\"ok\":true,\"version\":\"{}\",\"mode\":\"{}\",\"allow_import\":{},\"allow_ingest\":{},\"ingest_ready\":{},\"allow_mutations\":{},\"allow_remote_upstream\":{},\"max_body_bytes\":{},\"upstream_url\":\"{}\"}}\n",
         http::json_escape(config_.version),
         mode,
         effective_allow_import ? "true" : "false",
+        effective_allow_ingest ? "true" : "false",
+        ingest_ready ? "true" : "false",
         config_.allow_mutations ? "true" : "false",
         config_.allow_remote_upstream ? "true" : "false",
         config_.max_body_bytes,
@@ -305,6 +325,93 @@ http::HttpResponse WorkbenchRouter::handle_upstream_update(const http::HttpReque
         config_.upstream = *parsed;
     }
     return build_info_response(*parsed);
+}
+
+http::HttpResponse WorkbenchRouter::handle_ingest_route(
+    const http::HttpRequest& req, std::string_view path) {
+    constexpr std::string_view kPrefix = "/workbench/ingest/proposals";
+    if (path == kPrefix) {
+        if (req.method == "GET") {
+            return proposal_store_.list_proposals();
+        }
+        if (req.method == "POST") {
+            const auto ct_it = req.headers.find("content-type");
+            if (ct_it == req.headers.end() || !is_json_content_type(ct_it->second)) {
+                return http::json_error_response(
+                    415, "Unsupported Media Type", "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json");
+            }
+            const auto parsed = json::parse(req.body);
+            if (!parsed) {
+                return http::json_error_response(
+                    400, "Bad Request", "INVALID_JSON", std::format("Invalid JSON body: {}", parsed.error()));
+            }
+            if (parsed->is_array()) {
+                return proposal_store_.stage_proposal("proposal.json", req.body);
+            }
+            const auto raw_json = parsed->get_string("raw_json");
+            if (!raw_json.has_value()) {
+                return http::json_error_response(
+                    400, "Bad Request", "INVALID_PARAMETER", "Body must contain string field 'raw_json'");
+            }
+            const auto filename = parsed->get_string("filename").value_or("proposal.json");
+            return proposal_store_.stage_proposal(filename, *raw_json);
+        }
+        return http::json_error_response(
+            405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET or POST for /workbench/ingest/proposals");
+    }
+
+    if (!path.starts_with("/workbench/ingest/proposals/")) {
+        return http::json_error_response(404, "Not Found", "NOT_FOUND", "Ingest endpoint not found");
+    }
+
+    const auto tail = path.substr(std::string_view{"/workbench/ingest/proposals/"}.size());
+    const auto slash = tail.find('/');
+    if (slash == std::string_view::npos) {
+        if (req.method != "GET") {
+            return http::json_error_response(
+                405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET for /workbench/ingest/proposals/{id}");
+        }
+        return proposal_store_.get_proposal(tail);
+    }
+
+    const auto proposal_id = tail.substr(0, slash);
+    const auto action = tail.substr(slash + 1);
+    if (action == "incorporate") {
+        if (req.method != "POST") {
+            return http::json_error_response(
+                405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use POST for incorporate");
+        }
+        if (!config_.allow_ingest && !config_.allow_mutations) {
+            return http::json_error_response(
+                405,
+                "Method Not Allowed",
+                "INGEST_DISABLED",
+                "Proposal incorporation is disabled (restart rrsw with --allow-ingest or --allow-mutations)");
+        }
+        const auto ct_it = req.headers.find("content-type");
+        if (ct_it == req.headers.end() || !is_json_content_type(ct_it->second)) {
+            return http::json_error_response(
+                415, "Unsupported Media Type", "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json");
+        }
+        const auto parsed = json::parse(req.body);
+        if (!parsed || !parsed->is_object()) {
+            return http::json_error_response(
+                400, "Bad Request", "INVALID_JSON", "Body must be a JSON object");
+        }
+        const auto authorized_by = parsed->get_string("authorized_by").value_or("");
+        const auto note = parsed->get_string("authorization_note").value_or("");
+        const bool confirm = parsed->get_bool("confirm").value_or(false);
+        return proposal_store_.incorporate_proposal(
+            proposal_id,
+            authorized_by,
+            note,
+            confirm,
+            config_.rrsk_bin,
+            *upstream_client_,
+            current_upstream());
+    }
+
+    return http::json_error_response(404, "Not Found", "NOT_FOUND", "Ingest endpoint not found");
 }
 
 http::HttpResponse WorkbenchRouter::handle_api_proxy(const http::HttpRequest& req) {
@@ -421,6 +528,10 @@ http::HttpResponse WorkbenchRouter::handle(const http::HttpRequest& req) {
                 405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use POST for /workbench/upstream");
         }
         return handle_upstream_update(req);
+    }
+
+    if (path == "/workbench/ingest/proposals" || path.starts_with("/workbench/ingest/proposals/")) {
+        return handle_ingest_route(req, path);
     }
 
     if (path == "/api" || path.starts_with("/api/")) {

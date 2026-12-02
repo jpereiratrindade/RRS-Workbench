@@ -1130,6 +1130,472 @@
     container.replaceChildren(panel);
   }
 
+  function renderSourceTextWithHighlight(text, byteStart, byteEnd) {
+    if (
+      typeof byteStart !== "number" ||
+      typeof byteEnd !== "number" ||
+      byteStart < 0 ||
+      byteEnd <= byteStart ||
+      typeof TextEncoder !== "function" ||
+      typeof TextDecoder !== "function"
+    ) {
+      return el("pre", { className: "source-text-box", textContent: text });
+    }
+    const bytes = new TextEncoder().encode(text);
+    if (byteEnd > bytes.length) {
+      return el("pre", { className: "source-text-box", textContent: text });
+    }
+    const dec = new TextDecoder();
+    return el("pre", { className: "source-text-box" }, [
+      dec.decode(bytes.slice(0, byteStart)),
+      el("mark", {
+        className: "source-highlight",
+        textContent: dec.decode(bytes.slice(byteStart, byteEnd)),
+      }),
+      dec.decode(bytes.slice(byteEnd)),
+    ]);
+  }
+
+  function renderIngestView(container, ctx) {
+    const {
+      info,
+      proposals,
+      activeProposalDetail,
+      selection,
+      onSelectProposal,
+      onRequestUploadProposal,
+      onSelect,
+      onIncorporate,
+      onOpenSpace,
+    } = ctx;
+
+    const queueCard = el("div", { className: "ingest-card" }, [
+      el("div", { className: "block-header" }, [
+        el("h4", { textContent: "Propostas preservadas" }),
+        el("button", {
+          type: "button",
+          className: "btn btn-sm",
+          textContent: "Receber…",
+          onClick: () => onRequestUploadProposal(),
+        }),
+      ]),
+      el("p", {
+        className: "muted-small",
+        textContent:
+          "Sequências de operações rrsk/0.1 preservadas integralmente antes da autorização humana.",
+      }),
+    ]);
+
+    if (!proposals || proposals.length === 0) {
+      queueCard.appendChild(
+        el("p", { className: "muted-small", textContent: "Nenhuma proposta recebida ainda." })
+      );
+    } else {
+      const activeId = activeProposalDetail?.proposal?.proposal_id;
+      queueCard.appendChild(
+        el(
+          "ul",
+          { className: "proposal-queue" },
+          proposals.map((p) => {
+            const statusLabel =
+              p.status === "incorporated"
+                ? "incorporada"
+                : p.status === "failed"
+                  ? "falhou"
+                  : "pendente";
+            return el(
+              "li",
+              {},
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: `proposal-item-btn${p.proposal_id === activeId ? " active" : ""}`,
+                  onClick: () => onSelectProposal(p.proposal_id),
+                },
+                [
+                  el("strong", { className: "mono", textContent: p.filename || p.proposal_id }),
+                  el("span", {
+                    className: "muted-small mono",
+                    textContent: `${p.root_space_id || "—"} · ${p.operation_count} ops · ${statusLabel}`,
+                  }),
+                ]
+              )
+            );
+          })
+        )
+      );
+    }
+
+    const detailColumn = el("div", { className: "ingest-layout" });
+
+    if (!activeProposalDetail) {
+      detailColumn.appendChild(
+        el("div", { className: "ingest-card" }, [
+          el("h3", { textContent: "Recepção de elaborações externas (rrsk/0.1)" }),
+          el("p", {
+            className: "muted",
+            textContent:
+              "Carregue um arquivo JSON com operações nativas elaboradas externamente a partir de relatos transcritos. O arquivo original é preservado sem alteração, examinado quanto à conformidade estrutural e incorporado atomicamente somente após autorização explícita.",
+          }),
+        ])
+      );
+      container.replaceChildren(el("div", { className: "ingest-grid" }, [queueCard, detailColumn]));
+      return;
+    }
+
+    const { proposal, analysis } = activeProposalDetail;
+    const errors = analysis.errors || [];
+    const warnings = analysis.warnings || [];
+    const selectedItem = selection && selection.type === "proposal-item" ? selection.data : null;
+
+    // 1) Header & structural conformity
+    const statusBadgeClass =
+      proposal.status === "incorporated"
+        ? "tag-b"
+        : proposal.status === "failed"
+          ? "tag-err"
+          : "tag-shared";
+    const confBadgeClass = analysis.conforming ? "tag-b" : "tag-err";
+
+    const headerCard = el("div", { className: "ingest-card" }, [
+      el("div", { className: "block-header" }, [
+        el("h3", { textContent: proposal.filename || proposal.proposal_id }),
+        el("div", { className: "pill-list" }, [
+          el("span", {
+            className: `tag ${confBadgeClass}`,
+            textContent: analysis.conforming ? "Conforme (rrsk/0.1)" : "Inconforme",
+          }),
+          el("span", {
+            className: `tag ${statusBadgeClass}`,
+            textContent: `Estado: ${proposal.status}`,
+          }),
+        ]),
+      ]),
+      el("div", { className: "kv-grid" }, [
+        el("span", { className: "kv-key", textContent: "ID da proposta" }),
+        el("span", { className: "mono", textContent: proposal.proposal_id }),
+        el("span", { className: "kv-key", textContent: "SHA-256 original" }),
+        el("span", { className: "mono", textContent: proposal.original_sha256 || "—" }),
+        el("span", { className: "kv-key", textContent: "Espaço alvo" }),
+        el("span", { className: "mono", textContent: analysis.root_space_id || "—" }),
+        el("span", { className: "kv-key", textContent: "Elaborado por" }),
+        el("span", {
+          textContent: (analysis.elaborators || []).join(", ") || "—",
+        }),
+        el("span", { className: "kv-key", textContent: "Operações" }),
+        el("span", {
+          className: "mono",
+          textContent: `${analysis.operation_count} (${analysis.pending_authorization_count} sem authorized_by)`,
+        }),
+      ]),
+    ]);
+
+    if (errors.length > 0) {
+      headerCard.appendChild(
+        el(
+          "ul",
+          { className: "violation-list" },
+          errors.map((e) =>
+            el("li", {}, [
+              el("strong", { className: "mono", textContent: `${e.code} (op #${e.op_index})` }),
+              `: ${e.message}`,
+            ])
+          )
+        )
+      );
+    }
+    if (warnings.length > 0) {
+      headerCard.appendChild(
+        el(
+          "div",
+          { className: "pill-list" },
+          warnings.map((w) =>
+            el("span", {
+              className: "tag tag-shared",
+              textContent: `${w.code} (op #${w.op_index}): ${w.message}`,
+            })
+          )
+        )
+      );
+    }
+    detailColumn.appendChild(headerCard);
+
+    // 2) Original Materiality
+    const mats = analysis.materialities || [];
+    const matCard = el("div", { className: "ingest-card" }, [
+      el("h4", { textContent: `Materialidade original (${mats.length})` }),
+    ]);
+    if (mats.length === 0) {
+      matCard.appendChild(
+        el("p", {
+          className: "muted-small",
+          textContent: "Nenhuma operação register_materiality declarada nesta proposta.",
+        })
+      );
+    } else {
+      for (const m of mats) {
+        const isSelectedMat = selectedItem && selectedItem.id === m.id;
+        const digestTag =
+          m.digest_verified === true
+            ? el("span", { className: "tag tag-b", textContent: "SHA-256 verificado" })
+            : m.digest_verified === false
+              ? el("span", { className: "tag tag-err", textContent: "SHA-256 divergente" })
+              : null;
+
+        matCard.appendChild(
+          el("div", { className: "pill-list" }, [
+            el("button", {
+              type: "button",
+              className: `link-btn mono`,
+              textContent: `${m.id} (${m.kind})`,
+              onClick: () =>
+                onSelect({
+                  type: "proposal-item",
+                  id: m.id,
+                  data: { kindLabel: "materialidade proposta", ...m },
+                }),
+            }),
+            digestTag,
+            m.source ? el("span", { className: "tag", textContent: m.source }) : null,
+            m.filename ? el("span", { className: "tag mono", textContent: m.filename }) : null,
+          ])
+        );
+
+        if (m.text_utf8) {
+          let hlStart = null;
+          let hlEnd = null;
+          if (
+            selectedItem &&
+            selectedItem.provenance &&
+            (selectedItem.provenance.materiality_ids || []).includes(m.id) &&
+            typeof selectedItem.provenance.utf8_byte_start === "number" &&
+            typeof selectedItem.provenance.utf8_byte_end_exclusive === "number"
+          ) {
+            hlStart = selectedItem.provenance.utf8_byte_start;
+            hlEnd = selectedItem.provenance.utf8_byte_end_exclusive;
+          }
+          matCard.appendChild(renderSourceTextWithHighlight(m.text_utf8, hlStart, hlEnd));
+        }
+        void isSelectedMat;
+      }
+    }
+    detailColumn.appendChild(matCard);
+
+    // 3) Proposed resources (Identities, Descriptors, Relations, Other ops)
+    const renderItemGroup = (title, items, kindLabel, formatMain, formatSub) => {
+      const card = el("div", { className: "ingest-card" }, [
+        el("h4", { textContent: `${title} (${items.length})` }),
+      ]);
+      if (items.length === 0) {
+        card.appendChild(el("p", { className: "muted-small", textContent: "Nenhum item." }));
+        return card;
+      }
+      card.appendChild(
+        el(
+          "ul",
+          { className: "ingest-resource-list" },
+          items.map((it) => {
+            const isSel = selectedItem && selectedItem.op_index === it.op_index;
+            const quoteBadge =
+              it.provenance?.quote_verified === true
+                ? " · trecho UTF-8 OK"
+                : it.provenance?.quote_verified === false
+                  ? " · trecho divergente"
+                  : "";
+            return el(
+              "li",
+              {},
+              el(
+                "button",
+                {
+                  type: "button",
+                  className: `ingest-res-btn${isSel ? " selected" : ""}`,
+                  onClick: () =>
+                    onSelect({
+                      type: "proposal-item",
+                      id: it.id || `op-${it.op_index}`,
+                      data: { kindLabel, ...it },
+                    }),
+                },
+                [
+                  el("strong", { className: "mono", textContent: formatMain(it) }),
+                  el("span", {
+                    className: "muted-small",
+                    textContent: `${formatSub(it)}${quoteBadge}`,
+                  }),
+                ]
+              )
+            );
+          })
+        )
+      );
+      return card;
+    };
+
+    detailColumn.appendChild(
+      renderItemGroup(
+        "Identidades propostas",
+        analysis.identities || [],
+        "identidade proposta",
+        (it) => it.id,
+        (it) => it.provenance?.evidence_quote || it.metadata?.epistemic_nature || "Clique para inspecionar fundamentação"
+      )
+    );
+    detailColumn.appendChild(
+      renderItemGroup(
+        "Descritores propostos",
+        analysis.descriptors || [],
+        "descritor proposto",
+        (it) => `${it.id} · ${it.target_id} [${it.dimension}]`,
+        (it) => it.value
+      )
+    );
+    detailColumn.appendChild(
+      renderItemGroup(
+        "Relações propostas",
+        analysis.relations || [],
+        "relação proposta",
+        (it) => `${it.id}: ${it.source_id} → (${it.kind}) → ${it.target_id}`,
+        (it) => it.provenance?.evidence_quote || it.metadata?.epistemic_nature || "Clique para inspecionar fundamentação"
+      )
+    );
+
+    const extraOps = [
+      ...(analysis.contexts || []),
+      ...(analysis.correspondences || []),
+      ...(analysis.other_ops || []),
+    ];
+    if (extraOps.length > 0) {
+      detailColumn.appendChild(
+        renderItemGroup(
+          "Demais operações estruturais",
+          extraOps,
+          "operação estrutural",
+          (it) => `${it.op || it.kind || "op"} · ${it.space_id}${it.id ? ` (${it.id})` : ""}`,
+          (it) => it.metadata?.label || it.metadata?.purpose || `op #${it.op_index}`
+        )
+      );
+    }
+
+    // 4) Authorization & Atomic Incorporation
+    const authCard = el("div", { className: "ingest-card" }, [
+      el("h4", { textContent: "Autorização explícita e incorporação ao RRS-K" }),
+    ]);
+
+    if (proposal.status === "incorporated") {
+      authCard.appendChild(
+        el("div", { className: "kv-grid" }, [
+          el("span", { className: "kv-key", textContent: "Autorizado por" }),
+          el("span", { textContent: proposal.authorized_by || "—" }),
+          el("span", { className: "kv-key", textContent: "Autorizado em" }),
+          el("span", { className: "mono", textContent: proposal.authorized_at || "—" }),
+          el("span", { className: "kv-key", textContent: "Head constituído" }),
+          el("span", { className: "mono", textContent: proposal.head_state_id || "—" }),
+          el("span", { className: "kv-key", textContent: "Transições" }),
+          el("span", { className: "mono", textContent: String(proposal.applied_transitions ?? 0) }),
+          el("span", { className: "kv-key", textContent: "Digest" }),
+          el("span", { className: "mono", textContent: proposal.state_digest || "—" }),
+        ])
+      );
+      if (proposal.root_space_id) {
+        authCard.appendChild(
+          el("button", {
+            type: "button",
+            className: "btn btn-sm",
+            textContent: `Explorar espaço '${proposal.root_space_id}'`,
+            onClick: () => onOpenSpace(proposal.root_space_id),
+          })
+        );
+      }
+    } else {
+      const canIncorporate = Boolean(info?.allow_ingest && info?.ingest_ready && analysis.conforming);
+      if (!info?.allow_ingest) {
+        authCard.appendChild(
+          el("p", {
+            className: "muted-small",
+            textContent:
+              "Incorporação desabilitada neste processo (modo atual sem --allow-ingest ou --allow-mutations). A revisão e preservação permanecem disponíveis.",
+          })
+        );
+      } else if (!info?.ingest_ready) {
+        authCard.appendChild(
+          el("p", {
+            className: "muted-small",
+            textContent:
+              "Binário 'rrsk' não disponível para staging atômico com 'rrsk exec' (configure --rrsk-bin).",
+          })
+        );
+      }
+
+      if (proposal.last_error) {
+        authCard.appendChild(
+          el("ul", { className: "violation-list" }, [
+            el("li", {}, `Última tentativa não incorporada (sem mutação parcial no store): ${proposal.last_error}`),
+          ])
+        );
+      }
+
+      const authByInput = el("input", {
+        type: "text",
+        placeholder: "Nome ou identificador de quem autoriza",
+        required: true,
+      });
+      const authNoteInput = el("input", {
+        type: "text",
+        placeholder: "Nota ou justificativa da autorização (opcional)",
+      });
+      const confirmCheck = el("input", { type: "checkbox" });
+      const submitBtn = el("button", {
+        type: "submit",
+        className: "btn btn-sm",
+        textContent: "Autorizar e incorporar ao RRS-K",
+        disabled: !canIncorporate,
+      });
+
+      const form = el(
+        "form",
+        {
+          className: "auth-form",
+          onSubmit: (ev) => {
+            ev.preventDefault();
+            if (!canIncorporate) return;
+            const authBy = authByInput.value.trim();
+            if (!authBy || !confirmCheck.checked) return;
+            submitBtn.disabled = true;
+            onIncorporate(proposal.proposal_id, {
+              authorized_by: authBy,
+              authorization_note: authNoteInput.value.trim(),
+              confirm: true,
+            }).finally(() => {
+              submitBtn.disabled = !canIncorporate;
+            });
+          },
+        },
+        [
+          el("p", {
+            className: "muted-small",
+            textContent:
+              "A elaboração original (elaborated_by, método, citações e arquivo original.json) será preservada integralmente; somente a proveniência de autorização será preenchida antes da execução atômica via rrsk exec + SpaceBundle.",
+          }),
+          el("label", { className: "kv-key", textContent: "Autorizado por (obrigatório)" }),
+          authByInput,
+          el("label", { className: "kv-key", textContent: "Nota de autorização (opcional)" }),
+          authNoteInput,
+          el("label", { className: "auth-checkbox" }, [
+            confirmCheck,
+            `Confirmo a autorização para constituir '${analysis.root_space_id || "—"}' no RRS-K (${info?.upstream_url || "—"}).`,
+          ]),
+          el("div", { className: "modal-actions" }, [submitBtn]),
+        ]
+      );
+      authCard.appendChild(form);
+    }
+
+    detailColumn.appendChild(authCard);
+    container.replaceChildren(el("div", { className: "ingest-grid" }, [queueCard, detailColumn]));
+  }
+
   window.RRSWViews = {
     el,
     truncate,
@@ -1142,5 +1608,6 @@
     renderDescriptorsView,
     renderTrajectoryView,
     renderCompareView,
+    renderIngestView,
   };
 })();

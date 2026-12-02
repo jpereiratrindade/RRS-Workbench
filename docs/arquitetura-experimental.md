@@ -57,9 +57,17 @@ Por padrão, o adaptador `rrsw` opera em modo estritamente **`read-only`**:
 - Permite apenas requisições `GET` e `HEAD` em `/api/*` (exploração e exportação de `SpaceBundle`).
 - Bloqueia todas as mutações (incluindo `POST /api/v0.1/bundles/import`) com HTTP `405 Method Not Allowed` (`READ_ONLY_MODE`).
 - A importação portátil via `SpaceBundle` pode ser habilitada isoladamente com `--allow-import` (modo `read+import`, exigindo ainda confirmação explícita na interface antes da escrita).
+- A autorização e incorporação de propostas externas de constituição pode ser habilitada isoladamente com `--allow-ingest` (modo `read+ingest`).
 - Demais operações mutantes (`POST`, `PUT`, `PATCH`, `DELETE` sob `/api/*`) exigem `--allow-mutations` (modo `read-write`).
 - Aceita troca dinâmica da instância `RRS-K` conectada via `POST /workbench/upstream` (restrita a endereços *loopback* `127.0.0.1` / `localhost`, salvo `--allow-remote-upstream`), somente após sondar `GET /health` e confirmar `"contract":"rrsk/0.1"` e `"ok":true`.
 - Requisições mutantes validam `Sec-Fetch-Site`, `Origin` vs `Host` e `Content-Type: application/json`, e o servidor impõe `--allow-remote-bind` para escuta fora de *loopback*.
+
+## 4.1 Recepção de Elaborações Externas e Incorporação Atômica
+
+- **Separação entre elaboração, autorização e constituição:** propostas externas (`rrsk/0.1` em JSON, ex. elaborações a partir de relatos transcritos) são recebidas via `POST /workbench/ingest/proposals`, preservadas byte a byte em `<ingest_dir>/<proposal_id>/original.json`, examinadas estruturalmente (`analyze_proposal` — SHA-256 de `text_utf8`, ordem de dependências, offsets UTF-8 de citações) e exibidas para revisão sem tocar o `RRS-K`.
+- **Preservação da elaboração original:** somente no momento da autorização explícita (`POST /workbench/ingest/proposals/{id}/incorporate` com `authorized_by` e `confirm: true`), uma cópia `authorized.json` recebe `provenance.authorized_by` e `provenance.metadata.authorization_status = "authorized"`, mantendo intactos `elaborated_by`, `method`, `timestamp`, citações e `original.json`.
+- **Avaliação do `rrsk exec` vs REST `/v0.1/exec`:** o endpoint REST `POST /v0.1/exec` executa apenas uma operação por vez e persiste imediatamente após cada operação; o envio sequencial deixaria espaços parcialmente constituídos em caso de falha na última operação. Já a CLI `rrsk exec` executa um array completo em memória sobre cópia de trabalho e só grava se todas as operações tiverem sucesso.
+- **Estratégia adotada (sem escrita direta no store vivo):** `rrsw` executa `rrsk exec` em um store de *staging* temporário e isolado (semeado com eventuais espaços constituintes via `GET /v0.1/spaces/{id}/bundle`), exporta o `SpaceBundle` resultante (`rrsk export-bundle`) e envia o bundle em uma única chamada atômica `POST /v0.1/bundles/import` ao `rrsk serve` vivo. Falhas em qualquer etapa preservam o store vivo 100% intacto.
 
 ## 5. O que foi evitado intencionalmente
 

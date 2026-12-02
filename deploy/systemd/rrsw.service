@@ -9,13 +9,17 @@ ExecStart=/usr/local/bin/rrsw \
   --host 127.0.0.1 \
   --port 8090 \
   --upstream http://127.0.0.1:8099 \
-  --web-dir /usr/local/share/rrsw/web
+  --web-dir /usr/local/share/rrsw/web \
+  --ingest-dir /var/lib/rrsw/ingest \
+  --rrsk-bin /usr/local/bin/rrsk \
+  --allow-ingest
 Restart=on-failure
 RestartSec=3
 TimeoutStopSec=15
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
+ReadWritePaths=/var/lib/rrsw
 UMask=0077
 
 [Install]

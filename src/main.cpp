@@ -2,13 +2,17 @@
 #include "rrsw/server.hpp"
 #include "rrsw/upstream.hpp"
 
+#include <unistd.h>
+
 #include <charconv>
 #include <csignal>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -30,6 +34,34 @@ extern "C" void handle_signal(int /*sig*/) {
     }
 }
 
+[[nodiscard]] std::filesystem::path default_ingest_dir() {
+    if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+        return std::filesystem::path(home) / ".local/share/rrsw/ingest";
+    }
+    return std::filesystem::current_path() / "var/ingest";
+}
+
+[[nodiscard]] std::filesystem::path detect_rrsk_bin() {
+    if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+        const auto local_rrsk = std::filesystem::path(home) / ".local/bin/rrsk";
+        if (::access(local_rrsk.c_str(), X_OK) == 0) {
+            return local_rrsk;
+        }
+    }
+    if (const char* path_env = std::getenv("PATH"); path_env != nullptr) {
+        std::stringstream ss(path_env);
+        std::string dir;
+        while (std::getline(ss, dir, ':')) {
+            if (dir.empty()) continue;
+            const auto candidate = std::filesystem::path(dir) / "rrsk";
+            if (::access(candidate.c_str(), X_OK) == 0) {
+                return candidate;
+            }
+        }
+    }
+    return {};
+}
+
 void print_usage() {
     std::cout << "RRS-Workbench (rrsw) " << RRSW_VERSION << "\n"
               << "Uso:\n"
@@ -39,8 +71,11 @@ void print_usage() {
               << "  --port <porta>            Porta HTTP do Workbench (padrao: 8090)\n"
               << "  --upstream <url>          URL da REST API do RRS-K (padrao: http://127.0.0.1:8080)\n"
               << "  --web-dir <caminho>       Diretorio dos arquivos web (padrao: " << RRSW_DEFAULT_WEB_DIR << ")\n"
+              << "  --ingest-dir <caminho>    Diretorio para propostas externas preservadas\n"
+              << "  --rrsk-bin <caminho>      Caminho do executavel rrsk (para staging com rrsk exec)\n"
               << "  --max-body-mb <N>         Limite de corpo HTTP em MiB, 1..512 (padrao: 16)\n"
               << "  --allow-import            Habilita POST /api/v0.1/bundles/import no modo leitura\n"
+              << "  --allow-ingest            Habilita autorizacao e incorporacao de propostas externas\n"
               << "  --allow-mutations         Permite encaminhar todas as mutacoes (/api/*)\n"
               << "  --allow-remote-bind       Permite escutar em hosts nao-loopback (sem auth/TLS)\n"
               << "  --allow-remote-upstream   Permite apontar upstream para hosts nao-loopback\n"
@@ -55,8 +90,11 @@ int main(int argc, char** argv) {
     std::uint16_t port = 8090;
     std::string upstream_raw = "http://127.0.0.1:8080";
     std::filesystem::path web_dir = RRSW_DEFAULT_WEB_DIR;
+    std::filesystem::path ingest_dir = default_ingest_dir();
+    std::filesystem::path rrsk_bin = detect_rrsk_bin();
     std::size_t max_body_mb = 16;
     bool allow_import = false;
+    bool allow_ingest = false;
     bool allow_mutations = false;
     bool allow_remote_bind = false;
     bool allow_remote_upstream = false;
@@ -95,6 +133,10 @@ int main(int argc, char** argv) {
             upstream_raw = std::string(require_val(arg));
         } else if (arg == "--web-dir") {
             web_dir = std::filesystem::path(require_val(arg));
+        } else if (arg == "--ingest-dir") {
+            ingest_dir = std::filesystem::path(require_val(arg));
+        } else if (arg == "--rrsk-bin") {
+            rrsk_bin = std::filesystem::path(require_val(arg));
         } else if (arg == "--max-body-mb") {
             const auto v = require_val(arg);
             unsigned long parsed_mb = 0;
@@ -106,6 +148,8 @@ int main(int argc, char** argv) {
             max_body_mb = static_cast<std::size_t>(parsed_mb);
         } else if (arg == "--allow-import") {
             allow_import = true;
+        } else if (arg == "--allow-ingest") {
+            allow_ingest = true;
         } else if (arg == "--allow-mutations") {
             allow_mutations = true;
         } else if (arg == "--allow-remote-bind") {
@@ -139,14 +183,22 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    const std::string web_dir_str = std::filesystem::weakly_canonical(web_dir).string();
+    const std::string ingest_dir_str = ingest_dir.string();
+    const std::string rrsk_bin_str = rrsk_bin.empty() ? "(nao encontrado)" : rrsk_bin.string();
+    const std::string upstream_str = upstream->to_string();
+
     const std::size_t max_body_bytes = max_body_mb * 1024u * 1024u;
     rrsw::server::ServerConfig config{
         .web_dir = std::move(web_dir),
         .upstream = *upstream,
         .allow_import = allow_import,
+        .allow_ingest = allow_ingest,
         .allow_mutations = allow_mutations,
         .allow_remote_upstream = allow_remote_upstream,
         .max_body_bytes = max_body_bytes,
+        .ingest_dir = std::move(ingest_dir),
+        .rrsk_bin = std::move(rrsk_bin),
         .version = RRSW_VERSION,
     };
 
@@ -163,15 +215,25 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, handle_signal);
     std::signal(SIGTERM, handle_signal);
 
-    const std::string_view mode_label =
-        allow_mutations ? "read-write" : (allow_import ? "read+import" : "read-only");
+    std::string_view mode_label = "read-only";
+    if (allow_mutations) {
+        mode_label = "read-write";
+    } else if (allow_import && allow_ingest) {
+        mode_label = "read+import+ingest";
+    } else if (allow_import) {
+        mode_label = "read+import";
+    } else if (allow_ingest) {
+        mode_label = "read+ingest";
+    }
 
     std::cout << "RRS-Workbench v" << RRSW_VERSION << "\n"
-              << "  URL:      http://" << host << ":" << *started << "\n"
-              << "  RRS-K:    " << upstream->to_string() << "\n"
-              << "  Modo:     " << mode_label << "\n"
-              << "  Max body: " << max_body_mb << " MiB\n"
-              << "  Web dir:  " << std::filesystem::weakly_canonical(config.web_dir).string() << "\n"
+              << "  URL:        http://" << host << ":" << *started << "\n"
+              << "  RRS-K:      " << upstream_str << "\n"
+              << "  Modo:       " << mode_label << "\n"
+              << "  Max body:   " << max_body_mb << " MiB\n"
+              << "  Ingest dir: " << ingest_dir_str << "\n"
+              << "  RRS-K bin:  " << rrsk_bin_str << "\n"
+              << "  Web dir:    " << web_dir_str << "\n"
               << std::flush;
 
     server.serve_loop();

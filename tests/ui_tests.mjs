@@ -250,6 +250,9 @@ function createFakeEnv(fetchImpl) {
   makeEl("button", "export-bundle-btn");
   makeEl("label", "import-bundle-label");
   makeEl("input", "import-bundle-input");
+  makeEl("input", "ingest-proposal-input");
+  makeEl("button", "open-ingest-tab-btn");
+  makeEl("span", "ingest-count");
   makeEl("span", "active-space-label");
   makeEl("span", "active-state-badge");
   makeEl("span", "historical-badge");
@@ -259,7 +262,7 @@ function createFakeEnv(fetchImpl) {
   makeEl("div", "state-counters");
   makeEl("div", "constituents-bar");
   makeEl("div", "constituents-pills");
-  for (const tab of ["network", "matrix", "descriptors", "trajectory", "compare"]) {
+  for (const tab of ["network", "matrix", "descriptors", "trajectory", "compare", "ingest"]) {
     const b = doc.createElement("button");
     b.className = "tab-btn";
     b.dataset.tab = tab;
@@ -300,6 +303,8 @@ function createFakeEnv(fetchImpl) {
     },
     setTimeout: () => 1,
     clearTimeout: () => {},
+    TextEncoder,
+    TextDecoder,
     console,
     Map,
     Set,
@@ -688,4 +693,177 @@ test("verifyStore also displays RRS-K load_store 422 INVARIANT_VIOLATION in moda
   assert.match(modalText, /Violações detectadas/);
   assert.match(modalText, /INVARIANT_VIOLATION/);
   assert.match(modalText, /State digest mismatch/);
+});
+
+test("ingest tab renders empty store, inspects proposal provenance with UTF-8 highlight, and authorizes incorporation", async () => {
+  const fixtureRaw = fs.readFileSync(
+    path.resolve(__dirname, "fixtures/rrsw-ingest-experimental-001.json"),
+    "utf8"
+  );
+  const ops = JSON.parse(fixtureRaw);
+  const mat = ops[1].params;
+  const idAporte = ops[2].params;
+
+  const stagedProposal = {
+    proposal_id: "prop-test-001",
+    filename: "rrsw-ingest-experimental-001.json",
+    received_at: "2026-12-02T11:35:00Z",
+    original_sha256: "9d84e30cb7ae0d509e2a9958bcc6ac0feb72144104aa759a7547f4506dbd0584",
+    status: "staged",
+    root_space_id: "rrsw_experimento_ingestao_001",
+    operation_count: 12,
+    conforming: true,
+  };
+  const analysis = {
+    conforming: true,
+    errors: [],
+    warnings: [],
+    operation_count: 12,
+    root_space_id: "rrsw_experimento_ingestao_001",
+    elaborators: ["ChatGPT"],
+    pending_authorization_count: 12,
+    materialities: [
+      {
+        op_index: 1,
+        space_id: "rrsw_experimento_ingestao_001",
+        id: mat.id,
+        kind: mat.kind,
+        locator: mat.locator,
+        digest: mat.digest,
+        digest_verified: true,
+        text_utf8: mat.metadata.text_utf8,
+        filename: mat.metadata.filename,
+        source: mat.metadata.source,
+        provenance: mat.provenance,
+      },
+    ],
+    identities: [
+      {
+        op_index: 2,
+        space_id: "rrsw_experimento_ingestao_001",
+        id: idAporte.id,
+        metadata: idAporte.metadata,
+        provenance: {
+          ...idAporte.provenance,
+          evidence_quote: idAporte.provenance.metadata.evidence_quote,
+          utf8_byte_start: 33,
+          utf8_byte_end_exclusive: 95,
+          quote_verified: true,
+        },
+      },
+    ],
+    descriptors: [],
+    relations: [],
+    contexts: [],
+    correspondences: [],
+    other_ops: [],
+  };
+
+  let incorporated = false;
+  let incorporatePayload = null;
+  const constitutedState = makeSpaceState("rrsw_experimento_ingestao_001", "rrsw_experimento_ingestao_001@r11", [
+    { id: "id_aporte", status: "active" },
+  ]);
+
+  const fetchImpl = async (url, opts = {}) => {
+    if (url === "/workbench/info") {
+      return jsonResp(200, {
+        ok: true,
+        version: "0.1.0",
+        mode: "read+ingest",
+        allow_import: false,
+        allow_ingest: true,
+        ingest_ready: true,
+        upstream_url: "http://127.0.0.1:8099",
+      });
+    }
+    if (url === "/api/health") return jsonResp(200, { contract: "rrsk/0.1", ok: true });
+    if (url === "/api/v0.1/spaces") {
+      return jsonResp(200, {
+        ok: true,
+        result: {
+          spaces: incorporated
+            ? [{ space_id: "rrsw_experimento_ingestao_001", head_state_id: "rrsw_experimento_ingestao_001@r11", revisions: 12 }]
+            : [],
+        },
+      });
+    }
+    if (url === "/workbench/ingest/proposals" && (!opts.method || opts.method === "GET")) {
+      return jsonResp(200, {
+        ok: true,
+        proposals: [{ ...stagedProposal, status: incorporated ? "incorporated" : "staged" }],
+      });
+    }
+    if (url === "/workbench/ingest/proposals" && opts.method === "POST") {
+      return jsonResp(201, {
+        ok: true,
+        proposal: stagedProposal,
+        analysis,
+        raw_json_preserved: true,
+      });
+    }
+    if (url === "/workbench/ingest/proposals/prop-test-001") {
+      return jsonResp(200, {
+        ok: true,
+        proposal: { ...stagedProposal, status: incorporated ? "incorporated" : "staged" },
+        analysis,
+        original_json: fixtureRaw,
+      });
+    }
+    if (url === "/workbench/ingest/proposals/prop-test-001/incorporate" && opts.method === "POST") {
+      incorporatePayload = JSON.parse(opts.body);
+      incorporated = true;
+      return jsonResp(200, {
+        ok: true,
+        proposal_id: "prop-test-001",
+        root_space_id: "rrsw_experimento_ingestao_001",
+        head_state_id: "rrsw_experimento_ingestao_001@r11",
+        applied_transitions: 12,
+      });
+    }
+    if (url === "/api/v0.1/spaces/rrsw_experimento_ingestao_001") {
+      return jsonResp(200, constitutedState);
+    }
+    if (url === "/api/v0.1/spaces/rrsw_experimento_ingestao_001/trajectory") {
+      return jsonResp(200, { ok: true, result: { trajectory: [] } });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const { byId } = createFakeEnv(fetchImpl);
+  await flushMicrotasks();
+
+  // Open ingest tab even with 0 spaces in store
+  byId.get("open-ingest-tab-btn").click();
+  await flushMicrotasks();
+
+  const stageText = byId.get("main-stage").textContent;
+  assert.match(stageText, /SHA-256 verificado/);
+  assert.match(stageText, /id_aporte/);
+
+  // Click proposed identity to inspect provenance and highlight quote in source text
+  const resBtn = byId.get("main-stage").querySelectorAll(".ingest-res-btn")[0];
+  assert.ok(resBtn);
+  resBtn.click();
+
+  assert.match(byId.get("inspector-body").textContent, /leitura_estruturada_chatgpt/);
+  assert.match(byId.get("inspector-body").textContent, /\(pendente\)/);
+  const marks = byId.get("main-stage").querySelectorAll("mark");
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].textContent, "Precisa haver uma ingestão ou aporte de conteudo de trabalho!");
+
+  // Submit authorization form
+  const form = byId.get("main-stage").querySelectorAll("form")[0];
+  const inputs = form.querySelectorAll("input");
+  inputs[0].value = "Pesquisador Teste";
+  inputs[2].checked = true;
+  form.dispatch("submit");
+  await flushMicrotasks();
+
+  assert.deepEqual(incorporatePayload, {
+    authorized_by: "Pesquisador Teste",
+    authorization_note: "",
+    confirm: true,
+  });
+  assert.equal(byId.get("active-space-label").textContent, "rrsw_experimento_ingestao_001");
 });

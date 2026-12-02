@@ -15,6 +15,9 @@ target_compile_options(rrsw_warnings INTERFACE
 
 add_library(rrsw_core STATIC
     src/http.cpp
+    src/sha256.cpp
+    src/json.cpp
+    src/ingest.cpp
     src/upstream.cpp
     src/server.cpp
 )
@@ -38,6 +41,7 @@ add_executable(rrsw_tests
 target_link_libraries(rrsw_tests PRIVATE rrsw_core)
 target_compile_definitions(rrsw_tests PRIVATE
     RRSW_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/web"
+    RRSW_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures"
     RRSW_VERSION="${PROJECT_VERSION}"
 )
 

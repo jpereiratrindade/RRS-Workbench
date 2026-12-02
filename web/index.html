@@ -64,8 +64,23 @@
           <ul id="spaces-list" class="spaces-list"></ul>
         </section>
 
+        <section class="panel-block ingest-block" aria-label="Recepção de elaborações externas">
+          <span class="block-label">PROPOSTAS (INGESTÃO)</span>
+          <p class="sidebar-hint">Elaborações externas (<code>rrsk/0.1</code>) pendentes de autorização.</p>
+          <div class="bundle-actions">
+            <label id="ingest-proposal-label" class="btn btn-secondary btn-sm file-btn">
+              Receber proposta…
+              <input id="ingest-proposal-input" type="file" accept=".json,application/json" hidden />
+            </label>
+            <button id="open-ingest-tab-btn" type="button" class="btn btn-ghost btn-sm">
+              Fila (<span id="ingest-count">0</span>)
+            </button>
+          </div>
+        </section>
+
         <section class="panel-block portability-block" aria-label="Portabilidade SpaceBundle">
           <span class="block-label">SPACEBUNDLE</span>
+          <p class="sidebar-hint">Espaços anteriormente constituídos.</p>
           <div class="bundle-actions">
             <button id="export-bundle-btn" type="button" class="btn btn-secondary btn-sm" disabled>
               Exportar espaço
@@ -120,6 +135,7 @@
             <button type="button" class="tab-btn" data-tab="descriptors">Descritores</button>
             <button type="button" class="tab-btn" data-tab="trajectory">Trajetória</button>
             <button type="button" class="tab-btn" data-tab="compare">Comparar</button>
+            <button type="button" class="tab-btn" data-tab="ingest">Ingestão</button>
           </nav>
         </header>
 

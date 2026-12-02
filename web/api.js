@@ -130,5 +130,30 @@
     importSpaceBundle(bundle, opts = {}) {
       return contractPost("/v0.1/bundles/import", { bundle }, opts);
     },
+    listIngestProposals(opts = {}) {
+      return requestJson("/workbench/ingest/proposals", opts);
+    },
+    stageIngestProposal(filename, rawJson, opts = {}) {
+      return requestJson("/workbench/ingest/proposals", {
+        ...opts,
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        body: JSON.stringify({ filename, raw_json: rawJson }),
+      });
+    },
+    getIngestProposal(proposalId, opts = {}) {
+      return requestJson(`/workbench/ingest/proposals/${encodeURIComponent(proposalId)}`, opts);
+    },
+    incorporateIngestProposal(proposalId, payload, opts = {}) {
+      return requestJson(
+        `/workbench/ingest/proposals/${encodeURIComponent(proposalId)}/incorporate`,
+        {
+          ...opts,
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+          body: JSON.stringify(payload),
+        }
+      );
+    },
   };
 })();

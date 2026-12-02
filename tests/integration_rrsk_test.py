@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import http.server
 import json
 import os
@@ -313,6 +314,170 @@ def main() -> int:
 
             st, empty_spaces = http_json(f"{base_imp}/api/v0.1/spaces")
             assert st == 200 and any(s["space_id"] == "sp_a" for s in empty_spaces["result"]["spaces"]), empty_spaces
+
+            # 6) External Elaboration Ingestion tests using rrsw-ingest-experimental-001.json
+            fixture_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "fixtures",
+                "rrsw-ingest-experimental-001.json",
+            )
+            with open(fixture_path, "r", encoding="utf-8") as f:
+                exp_raw = f.read()
+            exp_sha = hashlib.sha256(exp_raw.encode("utf-8")).hexdigest()
+
+            # 6a) Without --allow-ingest, staging works but incorporate is blocked (405 INGEST_DISABLED)
+            st, staged_ro = http_json(
+                f"{base_ro}/workbench/ingest/proposals",
+                method="POST",
+                payload={"filename": "rrsw-ingest-experimental-001.json", "raw_json": exp_raw},
+            )
+            assert st == 201 and staged_ro["analysis"]["conforming"] is True, (st, staged_ro)
+            ro_pid = staged_ro["proposal"]["proposal_id"]
+
+            st, inc_blocked = http_json(
+                f"{base_ro}/workbench/ingest/proposals/{ro_pid}/incorporate",
+                method="POST",
+                payload={"authorized_by": "Pesquisador Teste", "confirm": True},
+            )
+            assert st == 405 and inc_blocked["error"]["code"] == "INGEST_DISABLED", (st, inc_blocked)
+
+            # 6b) Start rrsw with --allow-ingest + --ingest-dir + --rrsk-bin against clean empty RRS-K
+            store_ingest = os.path.join(td, "store_ingest.json")
+            run_rrsk(args.rrsk, ["init", "--store", store_ingest])
+            port_rrsk_ing = free_port()
+            port_rrsw_ing = free_port()
+            ingest_dir = os.path.join(td, "ingest_data")
+
+            p_rrsk_ing = subprocess.Popen(
+                [args.rrsk, "serve", "--store", store_ingest, "--host", "127.0.0.1", "--port", str(port_rrsk_ing)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            procs.append(p_rrsk_ing)
+            wait_ready(f"http://127.0.0.1:{port_rrsk_ing}/health", p_rrsk_ing, "rrsk-ingest")
+
+            p_rrsw_ing = subprocess.Popen(
+                [
+                    args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_ing),
+                    "--upstream", f"http://127.0.0.1:{port_rrsk_ing}",
+                    "--allow-ingest", "--ingest-dir", ingest_dir, "--rrsk-bin", args.rrsk,
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            procs.append(p_rrsw_ing)
+            wait_ready(f"http://127.0.0.1:{port_rrsw_ing}/workbench/info", p_rrsw_ing, "rrsw-ingest")
+            base_ing = f"http://127.0.0.1:{port_rrsw_ing}"
+
+            st, ing_info = http_json(f"{base_ing}/workbench/info")
+            assert st == 200 and ing_info["allow_ingest"] is True and ing_info["ingest_ready"] is True, ing_info
+
+            # Stage experimental proposal and verify exact byte preservation on disk
+            st, staged_ing = http_json(
+                f"{base_ing}/workbench/ingest/proposals",
+                method="POST",
+                payload={"filename": "rrsw-ingest-experimental-001.json", "raw_json": exp_raw},
+            )
+            assert st == 201 and staged_ing["proposal"]["original_sha256"] == exp_sha, (st, staged_ing)
+            pid = staged_ing["proposal"]["proposal_id"]
+
+            saved_orig_path = os.path.join(ingest_dir, pid, "original.json")
+            with open(saved_orig_path, "r", encoding="utf-8") as f:
+                assert f.read() == exp_raw, "original.json must preserve exact original bytes"
+
+            # Space must NOT exist in live RRS-K before explicit authorization
+            st, pre_spaces = http_json(f"{base_ing}/api/v0.1/spaces")
+            assert st == 200 and len(pre_spaces["result"]["spaces"]) == 0, pre_spaces
+
+            # Authorize and incorporate atomically
+            st, inc_res = http_json(
+                f"{base_ing}/workbench/ingest/proposals/{pid}/incorporate",
+                method="POST",
+                payload={
+                    "authorized_by": "Pesquisador Teste",
+                    "authorization_note": "Autorizado no teste de integracao",
+                    "confirm": True,
+                },
+            )
+            assert (
+                st == 200
+                and inc_res["ok"] is True
+                and inc_res["root_space_id"] == "rrsw_experimento_ingestao_001"
+                and inc_res["head_state_id"] == "rrsw_experimento_ingestao_001@r11"
+                and inc_res["applied_transitions"] == 12
+            ), (st, inc_res)
+
+            # Verify constituted space and preserved elaboration provenance vs filled authorization
+            st, space_state = http_json(f"{base_ing}/api/v0.1/spaces/rrsw_experimento_ingestao_001")
+            assert st == 200
+            r_state = space_state["result"]
+            assert len(r_state["materialities"]) == 1
+            assert len(r_state["identities"]) == 3
+            assert len(r_state["descriptors"]) == 5
+            assert len(r_state["relations"]) == 2
+
+            st, prov_res = http_json(
+                f"{base_ing}/api/v0.1/states/rrsw_experimento_ingestao_001@r11/provenance/id_aporte"
+            )
+            assert st == 200
+            prov = prov_res["result"]["provenance"]
+            assert prov["elaborated_by"] == "ChatGPT", prov
+            assert prov["authorized_by"] == "Pesquisador Teste", prov
+            assert prov["method"] == "leitura_estruturada_chatgpt", prov
+
+            # Original file remains untouched after incorporation
+            with open(saved_orig_path, "r", encoding="utf-8") as f:
+                assert f.read() == exp_raw, "original.json must remain unaltered after incorporation"
+
+            st, ver_ing = http_json(f"{base_ing}/api/v0.1/verify")
+            assert st == 200 and ver_ing["ok"] is True, ver_ing
+
+            # 6c) Atomic rollback demonstration: 12th op fails -> 0 partial spaces in live RRS-K
+            bad_ops = json.loads(exp_raw)
+            for op in bad_ops:
+                op["params"]["space_id"] = "rrsw_experimento_falha_atomica"
+            bad_ops[-1]["params"]["target_id"] = "id_inexistente"
+
+            st, staged_fail = http_json(
+                f"{base_ing}/workbench/ingest/proposals",
+                method="POST",
+                payload={"filename": "falha_atomica.json", "raw_json": json.dumps(bad_ops, ensure_ascii=False)},
+            )
+            assert st == 201 and staged_fail["analysis"]["conforming"] is False, staged_fail
+            # Note: also test failure that passes static analyze_proposal but fails inside rrsk exec
+            # (e.g. duplicate resource ID inside rrsk exec on 12th op)
+            bad_exec_ops = json.loads(exp_raw)
+            for op in bad_exec_ops:
+                op["params"]["space_id"] = "rrsw_experimento_falha_atomica"
+            bad_exec_ops[-1]["params"]["id"] = "rel_relato_aporte"  # duplicates op #10 relation id inside rrsk!
+
+            st, staged_exec_fail = http_json(
+                f"{base_ing}/workbench/ingest/proposals",
+                method="POST",
+                payload={"filename": "falha_exec_atomica.json", "raw_json": json.dumps(bad_exec_ops, ensure_ascii=False)},
+            )
+            assert st == 201 and staged_exec_fail["analysis"]["conforming"] is True, staged_exec_fail
+            fail_pid = staged_exec_fail["proposal"]["proposal_id"]
+
+            st, inc_fail = http_json(
+                f"{base_ing}/workbench/ingest/proposals/{fail_pid}/incorporate",
+                method="POST",
+                payload={"authorized_by": "Pesquisador Teste", "confirm": True},
+            )
+            assert (
+                st == 422
+                and inc_fail["error"]["code"] == "EXECUTION_FAILED"
+                and inc_fail["failed_op_index"] == 11
+                and inc_fail["partial_live_mutation"] is False
+            ), (st, inc_fail)
+
+            # Confirm live RRS-K has NO partial space from the failed batch
+            st, post_spaces = http_json(f"{base_ing}/api/v0.1/spaces")
+            assert st == 200 and not any(
+                s["space_id"] == "rrsw_experimento_falha_atomica" for s in post_spaces["result"]["spaces"]
+            ), post_spaces
+            st, missing_sp = http_json(f"{base_ing}/api/v0.1/spaces/rrsw_experimento_falha_atomica")
+            assert st == 404, (st, missing_sp)
+            st, ver_after_fail = http_json(f"{base_ing}/api/v0.1/verify")
+            assert st == 200 and ver_after_fail["ok"] is True, ver_after_fail
 
         print("All rrsw_integration_rrsk tests passed.")
         return 0

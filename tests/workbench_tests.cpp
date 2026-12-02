@@ -1,5 +1,8 @@
 #include "rrsw/http.hpp"
+#include "rrsw/ingest.hpp"
+#include "rrsw/json.hpp"
 #include "rrsw/server.hpp"
+#include "rrsw/sha256.hpp"
 #include "rrsw/upstream.hpp"
 
 #include <arpa/inet.h>
@@ -10,7 +13,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <string>
@@ -19,6 +24,10 @@
 
 #ifndef RRSW_WEB_DIR
 #define RRSW_WEB_DIR "./web"
+#endif
+
+#ifndef RRSW_FIXTURES_DIR
+#define RRSW_FIXTURES_DIR "./tests/fixtures"
 #endif
 
 namespace {
@@ -135,8 +144,12 @@ void test_router_modes_upstream_probe_and_security() {
         .web_dir = std::filesystem::path(RRSW_WEB_DIR),
         .upstream = rrsw::http::parse_http_url("http://127.0.0.1:8080").value(),
         .allow_import = false,
+        .allow_ingest = false,
         .allow_mutations = false,
         .allow_remote_upstream = false,
+        .max_body_bytes = rrsw::http::kDefaultMaxHttpBodyBytes,
+        .ingest_dir = {},
+        .rrsk_bin = {},
         .version = "0.1.0",
     };
 
@@ -328,9 +341,12 @@ void test_tcp_loopback_concurrency_and_body_limit() {
         .web_dir = std::filesystem::path(RRSW_WEB_DIR),
         .upstream = rrsw::http::parse_http_url(std::format("http://127.0.0.1:{}", up_port)).value(),
         .allow_import = true,
+        .allow_ingest = false,
         .allow_mutations = false,
         .allow_remote_upstream = false,
         .max_body_bytes = 256,
+        .ingest_dir = {},
+        .rrsk_bin = {},
         .version = "0.1.0",
     };
     rrsw::server::WorkbenchServer server(cfg, std::make_shared<rrsw::upstream::TcpUpstreamClient>(256));
@@ -379,6 +395,100 @@ void test_tcp_loopback_concurrency_and_body_limit() {
     require(dead_resp.status == 502, "unavailable upstream returns 502 Bad Gateway");
 }
 
+void test_sha256_json_and_ingest_analysis() {
+    const std::filesystem::path fixtures_dir(RRSW_FIXTURES_DIR);
+    std::ifstream txt_ifs(fixtures_dir / "rrsw-fonte-experimental-001.txt", std::ios::binary);
+    require(bool(txt_ifs), "open rrsw-fonte-experimental-001.txt");
+    const std::string fonte_bytes((std::istreambuf_iterator<char>(txt_ifs)), std::istreambuf_iterator<char>());
+    require(
+        rrsw::crypto::sha256_hex(fonte_bytes) ==
+            "ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "sha256_hex matches experimental source text");
+
+    auto parsed_utf8 = rrsw::json::parse("{\"msg\":\"ação \\u00e7 \\ud83d\\ude00\",\"n\":42}");
+    require(parsed_utf8.has_value(), "json parser handles escapes and surrogate pairs");
+    require(parsed_utf8->get_int("n") == 42, "json int parsed");
+
+    std::ifstream json_ifs(fixtures_dir / "rrsw-ingest-experimental-001.json", std::ios::binary);
+    require(bool(json_ifs), "open rrsw-ingest-experimental-001.json");
+    const std::string proposal_raw((std::istreambuf_iterator<char>(json_ifs)), std::istreambuf_iterator<char>());
+
+    const auto analysis = rrsw::ingest::analyze_proposal(proposal_raw);
+    require(analysis.get_bool("conforming") == true, "experimental proposal is conforming");
+    require(analysis.get_int("operation_count") == 12, "experimental proposal has 12 ops");
+    require(analysis.get_string("root_space_id") == "rrsw_experimento_ingestao_001", "root_space_id extracted");
+    require(analysis.get_int("pending_authorization_count") == 12, "all 12 ops pending authorization");
+
+    const auto* mats = analysis.find("materialities")->as_array();
+    require(mats != nullptr && mats->size() == 1, "1 materiality in experimental proposal");
+    require((*mats)[0].get_bool("digest_verified") == true, "materiality SHA-256 verified");
+
+    const auto* idents = analysis.find("identities")->as_array();
+    require(idents != nullptr && idents->size() == 3, "3 identities in experimental proposal");
+    for (const auto& id : *idents) {
+        const auto* prov = id.find("provenance");
+        require(prov && prov->get_bool("quote_verified") == true, "identity quote UTF-8 byte range verified");
+    }
+
+    // Invalid proposal shapes & ordering checks
+    const auto bad_json = rrsw::ingest::analyze_proposal("{not-array");
+    require(bad_json.get_bool("conforming") == false, "malformed JSON rejected");
+
+    const auto out_of_order = rrsw::ingest::analyze_proposal(R"([
+      {"contract":"rrsk/0.1","op":"create_space","params":{"space_id":"s1","provenance":{"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}},
+      {"contract":"rrsk/0.1","op":"constitute_identity","params":{"space_id":"s1","id":"i1","provenance":{"materiality_ids":["missing_mat"],"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}}
+    ])");
+    require(out_of_order.get_bool("conforming") == false, "out-of-order materiality rejected");
+
+    const auto disjoint = rrsw::ingest::analyze_proposal(R"([
+      {"contract":"rrsk/0.1","op":"create_space","params":{"space_id":"s1","provenance":{"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}},
+      {"contract":"rrsk/0.1","op":"create_space","params":{"space_id":"s2","provenance":{"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}}
+    ])");
+    require(disjoint.get_bool("conforming") == false, "disjoint multi-space batch rejected");
+
+    // Router staging & read-only block on incorporate
+    const auto tmp_ingest = std::filesystem::temp_directory_path() / "rrsw-unit-ingest";
+    std::filesystem::remove_all(tmp_ingest);
+    auto mock = std::make_shared<MockUpstreamClient>();
+    rrsw::server::ServerConfig cfg{
+        .web_dir = std::filesystem::path(RRSW_WEB_DIR),
+        .upstream = rrsw::http::parse_http_url("http://127.0.0.1:8080").value(),
+        .allow_import = false,
+        .allow_ingest = false,
+        .allow_mutations = false,
+        .allow_remote_upstream = false,
+        .max_body_bytes = rrsw::http::kDefaultMaxHttpBodyBytes,
+        .ingest_dir = tmp_ingest,
+        .rrsk_bin = {},
+        .version = "0.1.0",
+    };
+    rrsw::server::WorkbenchRouter router(cfg, mock);
+
+    rrsw::json::Object stage_body;
+    stage_body.emplace("filename", "rrsw-ingest-experimental-001.json");
+    stage_body.emplace("raw_json", proposal_raw);
+    const auto staged = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        "/workbench/ingest/proposals",
+        {{"content-type", "application/json"}},
+        rrsw::json::dump(rrsw::json::Value{std::move(stage_body)}, false)});
+    require(staged.status == 201, "POST /workbench/ingest/proposals returns 201");
+
+    const auto staged_json = rrsw::json::parse(staged.body);
+    require(staged_json.has_value(), "staged response is valid JSON");
+    const auto prop_id = std::string(staged_json->find("proposal")->get_string("proposal_id").value_or(""));
+    require(!prop_id.empty(), "staged proposal_id returned");
+
+    const auto blocked_inc = router.handle(rrsw::http::HttpRequest{
+        "POST",
+        std::format("/workbench/ingest/proposals/{}/incorporate", prop_id),
+        {{"content-type", "application/json"}},
+        "{\"authorized_by\":\"tester\",\"confirm\":true}"});
+    require(blocked_inc.status == 405, "incorporate blocked with 405 when allow_ingest=false");
+
+    std::filesystem::remove_all(tmp_ingest);
+}
+
 }  // namespace
 
 int main() {
@@ -386,6 +496,7 @@ int main() {
     test_static_path_resolution();
     test_router_modes_upstream_probe_and_security();
     test_tcp_loopback_concurrency_and_body_limit();
+    test_sha256_json_and_ingest_analysis();
     std::cout << "All rrsw_tests passed.\n";
     return 0;
 }

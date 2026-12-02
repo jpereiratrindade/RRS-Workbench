@@ -17,6 +17,9 @@
     provenanceCache: new Map(),
     constituentFilterSpace: null,
     constituentFilterIds: null,
+    ingestProposals: [],
+    activeProposalId: null,
+    activeProposalDetail: null,
     uiState: {
       networkSearch: "",
       showEdgeLabels: false,
@@ -41,12 +44,14 @@
     constituentSeq: 0,
     compareSeq: 0,
     provenanceSeq: 0,
+    ingestSeq: 0,
     refreshCtrl: null,
     spaceCtrl: null,
     stateCtrl: null,
     constituentCtrl: null,
     compareCtrl: null,
     provenanceCtrl: null,
+    ingestCtrl: null,
   };
 
   function nextSignal(ctrlKey) {
@@ -84,6 +89,9 @@
     exportBundleBtn: document.getElementById("export-bundle-btn"),
     importBundleLabel: document.getElementById("import-bundle-label"),
     importBundleInput: document.getElementById("import-bundle-input"),
+    ingestProposalInput: document.getElementById("ingest-proposal-input"),
+    openIngestTabBtn: document.getElementById("open-ingest-tab-btn"),
+    ingestCount: document.getElementById("ingest-count"),
     activeSpaceLabel: document.getElementById("active-space-label"),
     activeStateBadge: document.getElementById("active-state-badge"),
     historicalBadge: document.getElementById("historical-badge"),
@@ -263,6 +271,24 @@
   function renderStage() {
     renderActiveTabButtons();
 
+    if (appState.activeTab === "ingest") {
+      Views.renderIngestView(dom.mainStage, {
+        info: appState.info,
+        proposals: appState.ingestProposals,
+        activeProposalDetail: appState.activeProposalDetail,
+        selection: appState.selection,
+        onSelectProposal: (proposalId) => loadIngestProposal(proposalId),
+        onRequestUploadProposal: () => dom.ingestProposalInput?.click(),
+        onSelect: (sel) => selectResource(sel),
+        onIncorporate: (proposalId, payload) => handleIncorporateProposal(proposalId, payload),
+        onOpenSpace: (spaceId) => {
+          appState.activeTab = "network";
+          selectSpace(spaceId);
+        },
+      });
+      return;
+    }
+
     if (!appState.activeState) {
       dom.mainStage.replaceChildren(
         el("div", { className: "empty-stage" }, [
@@ -397,6 +423,77 @@
     const st = appState.activeState;
     const sel = appState.selection;
     dom.clearSelectionBtn.hidden = !sel;
+
+    if (sel && sel.type === "proposal-item") {
+      const it = sel.data || {};
+      const prov = it.provenance || {};
+      const pmeta = prov.metadata || {};
+      const cards = [
+        el("div", { className: "inspector-card" }, [
+          el("span", { className: "tag mono", textContent: `${it.kindLabel || "recurso proposto"} · op #${it.op_index ?? "—"}` }),
+          el("h3", { textContent: it.id || it.dimension || it.kind || "Operação" }),
+          el("div", { className: "kv-grid" }, [
+            el("span", { className: "kv-key", textContent: "Espaço" }),
+            el("span", { className: "mono", textContent: it.space_id || "—" }),
+            it.dimension ? el("span", { className: "kv-key", textContent: "Dimensão" }) : null,
+            it.dimension ? el("span", { className: "mono", textContent: it.dimension }) : null,
+            it.value ? el("span", { className: "kv-key", textContent: "Valor" }) : null,
+            it.value ? el("span", { textContent: it.value }) : null,
+            it.source_id ? el("span", { className: "kv-key", textContent: "Origem → Destino" }) : null,
+            it.source_id ? el("span", { className: "mono", textContent: `${it.source_id} → ${it.target_id}` }) : null,
+            it.target_id && !it.source_id ? el("span", { className: "kv-key", textContent: "Alvo" }) : null,
+            it.target_id && !it.source_id ? el("span", { className: "mono", textContent: it.target_id }) : null,
+            it.digest ? el("span", { className: "kv-key", textContent: "Digest" }) : null,
+            it.digest ? el("span", { className: "mono", textContent: it.digest }) : null,
+            it.metadata?.epistemic_nature ? el("span", { className: "kv-key", textContent: "Natureza" }) : null,
+            it.metadata?.epistemic_nature ? el("span", { className: "mono", textContent: it.metadata.epistemic_nature }) : null,
+          ]),
+        ]),
+        el("div", { className: "inspector-card" }, [
+          el("h4", { textContent: "Fundamentação & Proveniência (proposta)" }),
+          el("div", { className: "kv-grid" }, [
+            el("span", { className: "kv-key", textContent: "Elaborado por" }),
+            el("span", { textContent: prov.elaborated_by || "—" }),
+            el("span", { className: "kv-key", textContent: "Método" }),
+            el("span", { className: "mono", textContent: prov.method || "—" }),
+            el("span", { className: "kv-key", textContent: "Autorizado por" }),
+            el("span", { className: "mono", textContent: prov.authorized_by || "(pendente)" }),
+            el("span", { className: "kv-key", textContent: "Timestamp" }),
+            el("span", { className: "mono", textContent: prov.timestamp || "—" }),
+            el("span", { className: "kv-key", textContent: "Materialidades" }),
+            el("span", { className: "mono", textContent: (prov.materiality_ids || []).join(", ") || "—" }),
+            prov.rationale_ref ? el("span", { className: "kv-key", textContent: "Referência" }) : null,
+            prov.rationale_ref ? el("span", { className: "mono", textContent: prov.rationale_ref }) : null,
+          ]),
+          prov.evidence_quote
+            ? el("div", {}, [
+                el("span", { className: "kv-key", textContent: "Citação no relato:" }),
+                el("blockquote", { className: "source-text-box", textContent: prov.evidence_quote }),
+              ])
+            : null,
+          typeof prov.utf8_byte_start === "number"
+            ? el("span", {
+                className: "muted-small mono",
+                textContent: `Bytes UTF-8: [${prov.utf8_byte_start}, ${prov.utf8_byte_end_exclusive}) · ${
+                  prov.quote_verified === true
+                    ? "verificado"
+                    : prov.quote_verified === false
+                      ? "divergente"
+                      : "não verificado"
+                }`,
+              })
+            : null,
+          pmeta.authorization_status
+            ? el("span", {
+                className: "muted-small mono",
+                textContent: `authorization_status: ${pmeta.authorization_status}`,
+              })
+            : null,
+        ]),
+      ];
+      dom.inspectorBody.replaceChildren(...cards);
+      return;
+    }
 
     if (!st) {
       dom.inspectorBody.replaceChildren(
@@ -955,6 +1052,79 @@
     }
   }
 
+  function updateIngestCounter() {
+    if (dom.ingestCount) {
+      const pending = appState.ingestProposals.filter((p) => p.status !== "incorporated").length;
+      dom.ingestCount.textContent = String(pending || appState.ingestProposals.length);
+    }
+  }
+
+  async function refreshIngestProposals() {
+    try {
+      const res = await Api.listIngestProposals();
+      appState.ingestProposals = res.proposals || [];
+      updateIngestCounter();
+      if (appState.activeProposalId) {
+        const stillThere = appState.ingestProposals.some((p) => p.proposal_id === appState.activeProposalId);
+        if (stillThere) {
+          await loadIngestProposal(appState.activeProposalId, false);
+        }
+      } else if (appState.ingestProposals.length > 0 && appState.activeTab === "ingest") {
+        await loadIngestProposal(appState.ingestProposals[0].proposal_id, false);
+      } else if (appState.activeTab === "ingest") {
+        renderStage();
+      }
+    } catch {
+      // Non-fatal if workbench ingest endpoint is unavailable in mocked setups
+    }
+  }
+
+  async function loadIngestProposal(proposalId, switchTab = false) {
+    const seq = ++guards.ingestSeq;
+    const signal = nextSignal("ingestCtrl");
+    try {
+      const detail = await Api.getIngestProposal(proposalId, { signal });
+      if (seq !== guards.ingestSeq) return;
+      appState.activeProposalId = proposalId;
+      appState.activeProposalDetail = detail;
+      appState.selection = null;
+      if (switchTab) {
+        appState.activeTab = "ingest";
+      }
+      renderStage();
+      renderInspector();
+    } catch (err) {
+      if (isAbortError(err)) return;
+      if (seq !== guards.ingestSeq) return;
+      showNotice(`Erro ao carregar proposta ${proposalId}: ${err.message}`, true);
+    }
+  }
+
+  async function handleIncorporateProposal(proposalId, payload) {
+    try {
+      const res = await Api.incorporateIngestProposal(proposalId, payload);
+      showNotice(
+        `Espaço constituído atomicamente: ${res.root_space_id} (${res.head_state_id}, ${res.applied_transitions} transições)`
+      );
+      appState.activeTab = "network";
+      await Promise.all([refreshSpacesAndHealth(), refreshIngestProposals()]);
+      if (res.root_space_id) {
+        await selectSpace(res.root_space_id);
+      }
+    } catch (err) {
+      await refreshIngestProposals();
+      const failedOp = err.payload?.failed_op_index;
+      openModal("Falha na incorporação da proposta", [
+        el("p", {
+          textContent: `O RRS-K rejeitou a incorporação (${err.code || err.status || "erro"})${
+            typeof failedOp === "number" && failedOp >= 0 ? ` na operação #${failedOp}` : ""
+          }. Nenhuma alteração parcial foi aplicada ao store vivo.`,
+        }),
+        el("pre", { className: "pre-box", textContent: err.message }),
+      ]);
+    }
+  }
+
   async function refreshSpacesAndHealth() {
     const epoch = ++guards.upstreamEpoch;
     guards.spaceSeq += 1;
@@ -999,6 +1169,7 @@
         renderStage();
         renderInspector();
       }
+      await refreshIngestProposals();
       return true;
     } catch (err) {
       if (isAbortError(err)) return false;
@@ -1265,11 +1436,58 @@
           appState.spaces[0]?.head_state_id ||
           "";
         ensureCompareStates(leftId, rightId);
+      } else if (
+        appState.activeTab === "ingest" &&
+        !appState.activeProposalDetail &&
+        appState.ingestProposals.length > 0
+      ) {
+        loadIngestProposal(appState.ingestProposals[0].proposal_id, true);
       } else {
         renderStage();
       }
     });
   });
+
+  if (dom.openIngestTabBtn) {
+    dom.openIngestTabBtn.addEventListener("click", () => {
+      appState.activeTab = "ingest";
+      if (!appState.activeProposalDetail && appState.ingestProposals.length > 0) {
+        loadIngestProposal(appState.ingestProposals[0].proposal_id, true);
+      } else {
+        renderStage();
+      }
+    });
+  }
+
+  if (dom.ingestProposalInput) {
+    dom.ingestProposalInput.addEventListener("change", async () => {
+      const file = dom.ingestProposalInput.files?.[0];
+      dom.ingestProposalInput.value = "";
+      if (!file) return;
+      try {
+        const rawText = await file.text();
+        const staged = await Api.stageIngestProposal(file.name || "proposal.json", rawText);
+        await refreshIngestProposals();
+        appState.activeProposalId = staged.proposal.proposal_id;
+        appState.activeProposalDetail = {
+          proposal: staged.proposal,
+          analysis: staged.analysis,
+          original_json: rawText,
+        };
+        appState.selection = null;
+        appState.activeTab = "ingest";
+        renderStage();
+        renderInspector();
+        showNotice(
+          `Proposta preservada (${staged.proposal.proposal_id}) — ${
+            staged.analysis.conforming ? "conforme" : "com inconformidades"
+          }`
+        );
+      } catch (err) {
+        showNotice(`Erro ao receber proposta: ${err.message}`, true);
+      }
+    });
+  }
 
   dom.modalCloseBtn.addEventListener("click", () => dom.modal.close());
   dom.modal.addEventListener("click", (ev) => {

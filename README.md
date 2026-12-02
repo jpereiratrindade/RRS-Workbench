@@ -48,7 +48,11 @@ rrsk serve --store ~/.local/share/rrsk/store.json --host 127.0.0.1 --port 8099
 ./build/rrsw --host 127.0.0.1 --port 8090 --upstream http://127.0.0.1:8099
 ```
 
-Para habilitar também importação portátil de `SpaceBundle` pela interface (`read+import`), adicione `--allow-import`.
+Para habilitar importação portátil de `SpaceBundle` (`read+import`), adicione `--allow-import`. Para habilitar autorização e incorporação de propostas externas (`read+ingest`), adicione `--allow-ingest`:
+
+```bash
+./build/rrsw --host 127.0.0.1 --port 8090 --upstream http://127.0.0.1:8099 --allow-ingest
+```
 
 3. Abra `http://127.0.0.1:8090` no navegador.
 
@@ -58,12 +62,20 @@ Para habilitar também importação portátil de `SpaceBundle` pela interface (`
 - `--port <porta>`: porta HTTP do Workbench (padrão `8090`)
 - `--upstream <url>`: URL da REST API do `RRS-K` (padrão `http://127.0.0.1:8080`)
 - `--web-dir <caminho>`: diretório de arquivos estáticos (padrão `web/` do repositório)
+- `--ingest-dir <caminho>`: diretório para preservação de propostas externas recebidas (padrão `~/.local/share/rrsw/ingest`)
+- `--rrsk-bin <caminho>`: executável `rrsk` usado para staging atômico com `rrsk exec` (autodetectado no `PATH` ou `~/.local/bin/rrsk`)
 - `--max-body-mb <N>`: limite de corpo HTTP em MiB, de `1` a `512` (padrão `16`)
 - `--allow-import`: habilita `POST /api/v0.1/bundles/import` sobre o modo de leitura (`read+import`)
+- `--allow-ingest`: habilita autorização e incorporação atômica de propostas externas (`read+ingest`)
 - `--allow-mutations`: habilita encaminhamento de todas as operações mutantes em `/api/*` (`read-write`)
 - `--allow-remote-bind`: permite vincular `--host` fora de loopback (não recomendado sem proxy autenticado e TLS)
 - `--allow-remote-upstream`: permite apontar `--upstream` ou `/workbench/upstream` para hosts não-loopback
 - `--version`, `--help`
+
+## Recepção de Elaborações Externas vs Importação de `SpaceBundle`
+
+- **Propostas de Constituição (Ingestão Externa — aba `Ingestão`):** recebem arquivos JSON com sequências de operações nativas `rrsk/0.1` elaboradas externamente (a partir de relatos previamente transcritos), preservam o arquivo `original.json` byte a byte com SHA-256, verificam conformidade estrutural e recortes UTF-8, expõem a materialidade e fundamentações para inspeção e exigem autorização explícita (`authorized_by`) antes da incorporação atômica em dois estágios (`rrsk exec` em staging isolado + `POST /v0.1/bundles/import` no `RRS-K` vivo).
+- **Portabilidade (`SpaceBundle`):** exporta e importa espaços já constituídos e selados criptograficamente por outra instância `RRS-K`.
 
 ## Garantias de Segurança e Contrato
 

@@ -1,0 +1,356 @@
+[
+  {
+    "contract": "rrsk/0.1",
+    "op": "create_space",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "metadata": {
+        "label": "Experimento de ingestão do RRS-W",
+        "purpose": "Demonstrador com enunciado textual de projeto; não relato de campo"
+      },
+      "provenance": {
+        "materiality_ids": [],
+        "method": "proposta_de_constituicao",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "register_materiality",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "mat_relato_001",
+      "kind": "enunciado_textual_de_projeto",
+      "locator": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+      "digest": "ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+      "metadata": {
+        "text_utf8": "Algumas coisas não irão mudar!\nPrecisa haver uma ingestão ou aporte de conteudo de trabalho!\nInvariavelmente existem formas limitadas de ingestão de conteudo, não existem fontes de natureza ilimitadas!\n\nQuero dizer que a ingestão nesse caso deverá vir de Relatos transcritos a priori!\n\nPrecisamos habilitar o RRS-W para isso!\nJá temos talvez knowhow  não fazer!",
+        "encoding": "UTF-8",
+        "digest_algorithm": "SHA-256",
+        "source": "Mensagem do usuário nesta conversa",
+        "filename": "rrsw-fonte-experimental-001.txt"
+      },
+      "provenance": {
+        "materiality_ids": [],
+        "method": "registro_documental",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "constitute_identity",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "id_aporte",
+      "metadata": {
+        "epistemic_nature": "conceito_ou_sistema_mencionado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Precisa haver uma ingestão ou aporte de conteudo de trabalho!",
+          "utf8_byte_start": "33",
+          "utf8_byte_end_exclusive": "95"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "constitute_identity",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "id_relato",
+      "metadata": {
+        "epistemic_nature": "conceito_ou_sistema_mencionado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Quero dizer que a ingestão nesse caso deverá vir de Relatos transcritos a priori!",
+          "utf8_byte_start": "208",
+          "utf8_byte_end_exclusive": "291"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "constitute_identity",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "id_rrsw",
+      "metadata": {
+        "epistemic_nature": "conceito_ou_sistema_mencionado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Precisamos habilitar o RRS-W para isso!",
+          "utf8_byte_start": "293",
+          "utf8_byte_end_exclusive": "332"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "characterize",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "desc_label_id_aporte",
+      "target_id": "id_aporte",
+      "dimension": "label",
+      "value": "Aporte de conteúdo",
+      "metadata": {
+        "epistemic_nature": "rotulo_elaborado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Precisa haver uma ingestão ou aporte de conteudo de trabalho!",
+          "utf8_byte_start": "33",
+          "utf8_byte_end_exclusive": "95"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "characterize",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "desc_label_id_relato",
+      "target_id": "id_relato",
+      "dimension": "label",
+      "value": "Relato previamente transcrito",
+      "metadata": {
+        "epistemic_nature": "rotulo_elaborado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Quero dizer que a ingestão nesse caso deverá vir de Relatos transcritos a priori!",
+          "utf8_byte_start": "208",
+          "utf8_byte_end_exclusive": "291"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "characterize",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "desc_label_id_rrsw",
+      "target_id": "id_rrsw",
+      "dimension": "label",
+      "value": "RRS-W",
+      "metadata": {
+        "epistemic_nature": "rotulo_elaborado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Precisamos habilitar o RRS-W para isso!",
+          "utf8_byte_start": "293",
+          "utf8_byte_end_exclusive": "332"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "characterize",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "desc_aporte_necessidade",
+      "target_id": "id_aporte",
+      "dimension": "necessidade_declarada",
+      "value": "O ambiente precisa receber conteúdo de trabalho.",
+      "metadata": {
+        "epistemic_nature": "requisito_declarado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Precisa haver uma ingestão ou aporte de conteudo de trabalho!",
+          "utf8_byte_start": "33",
+          "utf8_byte_end_exclusive": "95"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "characterize",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "desc_relato_preferencial",
+      "target_id": "id_relato",
+      "dimension": "modalidade_inicial",
+      "value": "Relatos transcritos a priori.",
+      "metadata": {
+        "epistemic_nature": "decisao_proposta"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Quero dizer que a ingestão nesse caso deverá vir de Relatos transcritos a priori!",
+          "utf8_byte_start": "208",
+          "utf8_byte_end_exclusive": "291"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "relate",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "rel_relato_aporte",
+      "kind": "modalidade_proposta_de",
+      "source_id": "id_relato",
+      "target_id": "id_aporte",
+      "metadata": {
+        "epistemic_nature": "relacao_elaborada_a_partir_do_enunciado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Quero dizer que a ingestão nesse caso deverá vir de Relatos transcritos a priori!",
+          "utf8_byte_start": "208",
+          "utf8_byte_end_exclusive": "291"
+        }
+      }
+    }
+  },
+  {
+    "contract": "rrsk/0.1",
+    "op": "relate",
+    "params": {
+      "space_id": "rrsw_experimento_ingestao_001",
+      "id": "rel_rrsw_aporte",
+      "kind": "deve_habilitar",
+      "source_id": "id_rrsw",
+      "target_id": "id_aporte",
+      "metadata": {
+        "epistemic_nature": "requisito_declarado"
+      },
+      "provenance": {
+        "materiality_ids": [
+          "mat_relato_001"
+        ],
+        "method": "leitura_estruturada_chatgpt",
+        "elaborated_by": "ChatGPT",
+        "authorized_by": "",
+        "rationale_ref": "urn:sha256:ad9717dc2041d6e89b272973d946bd606356adb50870065b5cd632b0431b2b2d",
+        "timestamp": "2026-12-02",
+        "metadata": {
+          "authorization_status": "pending",
+          "timestamp_precision": "day",
+          "evidence_quote": "Precisamos habilitar o RRS-W para isso!",
+          "utf8_byte_start": "293",
+          "utf8_byte_end_exclusive": "332"
+        }
+      }
+    }
+  }
+]

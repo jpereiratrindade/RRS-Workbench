@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rrsw/http.hpp"
+#include "rrsw/ingest.hpp"
 #include "rrsw/upstream.hpp"
 
 #include <atomic>
@@ -17,13 +18,16 @@ struct ServerConfig {
     std::filesystem::path web_dir;
     http::ParsedUrl upstream;
     bool allow_import{false};
+    bool allow_ingest{false};
     bool allow_mutations{false};
     bool allow_remote_upstream{false};
     std::size_t max_body_bytes{http::kDefaultMaxHttpBodyBytes};
+    std::filesystem::path ingest_dir;
+    std::filesystem::path rrsk_bin;
     std::string version{"0.1.0"};
 };
 
-/// Routes static assets, /workbench/* controls, and read-only/read+import/read-write /api/* proxy calls.
+/// Routes static assets, /workbench/* controls, and read-only/read+import/read+ingest/read-write /api/* proxy calls.
 class WorkbenchRouter {
 public:
     WorkbenchRouter(ServerConfig config, std::shared_ptr<upstream::UpstreamClient> upstream_client);
@@ -35,11 +39,14 @@ public:
 private:
     [[nodiscard]] http::HttpResponse build_info_response(const http::ParsedUrl& upstream) const;
     [[nodiscard]] http::HttpResponse handle_upstream_update(const http::HttpRequest& req);
+    [[nodiscard]] http::HttpResponse handle_ingest_route(
+        const http::HttpRequest& req, std::string_view path);
     [[nodiscard]] http::HttpResponse handle_api_proxy(const http::HttpRequest& req);
     [[nodiscard]] http::HttpResponse handle_static(const http::HttpRequest& req) const;
 
     ServerConfig config_;
     std::shared_ptr<upstream::UpstreamClient> upstream_client_;
+    ingest::ProposalStore proposal_store_;
     mutable std::mutex mu_;
 };
 
