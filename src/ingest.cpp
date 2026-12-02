@@ -1,8 +1,7 @@
 #include "rrsw/ingest.hpp"
+#include "rrsw/process.hpp"
 #include "rrsw/sha256.hpp"
 
-#include <fcntl.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -129,99 +128,6 @@ namespace {
     return std::nullopt;
 }
 
-struct ProcessResult {
-    int exit_code{-1};
-    std::string stdout_text;
-    std::string stderr_text;
-};
-
-[[nodiscard]] std::expected<ProcessResult, std::string> run_process(
-    const std::filesystem::path& bin, const std::vector<std::string>& args) {
-    int out_pipe[2]{-1, -1};
-    int err_pipe[2]{-1, -1};
-    if (::pipe(out_pipe) != 0) {
-        return std::unexpected("Failed to create stdout pipe");
-    }
-    if (::pipe(err_pipe) != 0) {
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        return std::unexpected("Failed to create stderr pipe");
-    }
-
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[0]);
-        ::close(err_pipe[1]);
-        return std::unexpected("Failed to fork subprocess");
-    }
-
-    if (pid == 0) {
-        ::dup2(out_pipe[1], STDOUT_FILENO);
-        ::dup2(err_pipe[1], STDERR_FILENO);
-        ::close(out_pipe[0]);
-        ::close(out_pipe[1]);
-        ::close(err_pipe[0]);
-        ::close(err_pipe[1]);
-
-        const int devnull = ::open("/dev/null", O_RDONLY);
-        if (devnull >= 0) {
-            ::dup2(devnull, STDIN_FILENO);
-            ::close(devnull);
-        }
-
-        std::vector<char*> argv;
-        argv.reserve(args.size() + 2);
-        std::string bin_str = bin.string();
-        argv.push_back(bin_str.data());
-        std::vector<std::string> args_copy = args;
-        for (auto& a : args_copy) {
-            argv.push_back(a.data());
-        }
-        argv.push_back(nullptr);
-
-        ::execv(bin_str.c_str(), argv.data());
-        _exit(127);
-    }
-
-    ::close(out_pipe[1]);
-    ::close(err_pipe[1]);
-
-    auto read_all = [](int fd) -> std::string {
-        std::string res;
-        std::array<char, 4096> buf{};
-        while (true) {
-            const ssize_t n = ::read(fd, buf.data(), buf.size());
-            if (n < 0) {
-                if (errno == EINTR) continue;
-                break;
-            }
-            if (n == 0) break;
-            res.append(buf.data(), static_cast<std::size_t>(n));
-        }
-        ::close(fd);
-        return res;
-    };
-
-    ProcessResult pr;
-    pr.stdout_text = read_all(out_pipe[0]);
-    pr.stderr_text = read_all(err_pipe[0]);
-
-    int status = 0;
-    while (::waitpid(pid, &status, 0) < 0) {
-        if (errno != EINTR) {
-            return std::unexpected("waitpid failed");
-        }
-    }
-    if (WIFEXITED(status)) {
-        pr.exit_code = WEXITSTATUS(status);
-    } else if (WIFSIGNALED(status)) {
-        pr.exit_code = 128 + WTERMSIG(status);
-    }
-    return pr;
-}
-
 struct ScopedTempDir {
     std::filesystem::path path;
     ScopedTempDir() = default;
@@ -291,6 +197,53 @@ bool is_valid_proposal_id(std::string_view id) noexcept {
     return true;
 }
 
+bool is_valid_utf8(std::string_view bytes) noexcept {
+    std::size_t i = 0;
+    while (i < bytes.size()) {
+        const unsigned char c = static_cast<unsigned char>(bytes[i]);
+        if (c == 0x00u) {
+            return false;
+        }
+        if (c <= 0x7Fu) {
+            ++i;
+            continue;
+        }
+        std::size_t len = 0;
+        std::uint32_t cp = 0;
+        std::uint32_t min_cp = 0;
+        if ((c & 0xE0u) == 0xC0u) {
+            len = 2;
+            cp = c & 0x1Fu;
+            min_cp = 0x80u;
+        } else if ((c & 0xF0u) == 0xE0u) {
+            len = 3;
+            cp = c & 0x0Fu;
+            min_cp = 0x800u;
+        } else if ((c & 0xF8u) == 0xF0u) {
+            len = 4;
+            cp = c & 0x07u;
+            min_cp = 0x10000u;
+        } else {
+            return false;
+        }
+        if (i + len > bytes.size()) {
+            return false;
+        }
+        for (std::size_t j = 1; j < len; ++j) {
+            const unsigned char cc = static_cast<unsigned char>(bytes[i + j]);
+            if ((cc & 0xC0u) != 0x80u) {
+                return false;
+            }
+            cp = (cp << 6u) | (cc & 0x3Fu);
+        }
+        if (cp < min_cp || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
 json::Value analyze_proposal(std::string_view raw_json) {
     json::Object out;
     json::Array errors;
@@ -306,6 +259,7 @@ json::Value analyze_proposal(std::string_view raw_json) {
 
     std::set<std::string> target_spaces;
     std::set<std::string> created_spaces;
+    std::set<std::string> composed_spaces;
     std::set<std::string> elaborators;
     std::set<std::string> compose_targets;
     std::size_t pending_auth_count = 0;
@@ -361,6 +315,17 @@ json::Value analyze_proposal(std::string_view raw_json) {
         return json::Value{std::move(out)};
     }
 
+    std::set<std::string> all_batch_registered_mats;
+    for (const auto& item : *arr) {
+        if (item.get_string("op") == "register_materiality") {
+            if (const auto* pv = item.find("params")) {
+                if (const auto mid = pv->get_string("id"); mid && !mid->empty()) {
+                    all_batch_registered_mats.emplace(*mid);
+                }
+            }
+        }
+    }
+
     for (std::size_t i = 0; i < arr->size(); ++i) {
         const auto& item = (*arr)[i];
         const auto* obj = item.as_object();
@@ -388,10 +353,16 @@ json::Value analyze_proposal(std::string_view raw_json) {
             continue;
         }
 
-        const auto space_id_sv = params_val->get_string("space_id");
+        auto space_id_sv = params_val->get_string("space_id");
+        if (!space_id_sv && *op == "compose_spaces") {
+            space_id_sv = params_val->get_string("new_space_id");
+        }
         const std::string space_id = space_id_sv ? std::string(*space_id_sv) : std::string{};
         if (space_id.empty()) {
-            add_error(errors, i, "MISSING_SPACE_ID", "Campo obrigatório 'params.space_id' ausente ou vazio");
+            add_error(errors, i, "MISSING_SPACE_ID",
+                      *op == "compose_spaces"
+                          ? "Campo obrigatório 'params.new_space_id' ausente ou vazio"
+                          : "Campo obrigatório 'params.space_id' ausente ou vazio");
         } else {
             target_spaces.insert(space_id);
         }
@@ -437,17 +408,22 @@ json::Value analyze_proposal(std::string_view raw_json) {
                           std::format("Operação '{}' exige ao menos uma materialidade em provenance.materiality_ids", *op));
             }
 
-            // Check materiality references within newly created spaces
-            const bool space_created_in_batch = created_spaces.contains(space_id);
+            // Check materiality references within newly created spaces (or composed spaces referencing batch mats)
+            const bool space_created_in_batch = created_spaces.contains(space_id) && !composed_spaces.contains(space_id);
+            const bool is_composed_space = composed_spaces.contains(space_id);
             for (const auto& mid_val : mat_ids_arr) {
                 const auto mid = mid_val.as_string();
                 if (!mid || mid->empty()) {
                     add_error(errors, i, "INVALID_MATERIALITY_ID", "Elemento inválido em provenance.materiality_ids");
                     continue;
                 }
-                if (space_created_in_batch && !batch_mats[space_id].contains(std::string(*mid))) {
+                if (space_created_in_batch && !is_composed_space && !batch_mats[space_id].contains(std::string(*mid))) {
                     add_error(errors, i, "OUT_OF_ORDER_MATERIALITY",
                               std::format("Materialidade '{}' referenciada antes de ser registrada no espaço '{}'", *mid, space_id));
+                } else if (is_composed_space && !batch_mats[space_id].contains(std::string(*mid)) &&
+                           all_batch_registered_mats.contains(std::string(*mid))) {
+                    add_error(errors, i, "OUT_OF_ORDER_MATERIALITY",
+                              std::format("Materialidade '{}' do lote não foi composta antes do uso em '{}'", *mid, space_id));
                 }
             }
 
@@ -514,7 +490,7 @@ json::Value analyze_proposal(std::string_view raw_json) {
             return pv;
         };
 
-        const bool space_created_in_batch = created_spaces.contains(space_id);
+        const bool space_created_in_batch = created_spaces.contains(space_id) && !composed_spaces.contains(space_id);
 
         if (*op == "create_space") {
             if (!space_id.empty()) {
@@ -667,7 +643,23 @@ json::Value analyze_proposal(std::string_view raw_json) {
         } else {
             if (*op == "compose_spaces" && !space_id.empty()) {
                 created_spaces.insert(space_id);
+                composed_spaces.insert(space_id);
                 compose_targets.insert(space_id);
+                if (const auto* cons = params_val->find("constituent_state_ids"); cons && cons->as_array()) {
+                    for (const auto& cv : *cons->as_array()) {
+                        if (const auto csv = cv.as_string()) {
+                            const auto at = csv->find('@');
+                            const std::string origin =
+                                std::string(at == std::string_view::npos ? *csv : csv->substr(0, at));
+                            for (const auto& [mid, mtxt] : mat_texts[origin]) {
+                                mat_texts[space_id].insert_or_assign(mid, mtxt);
+                            }
+                            for (const auto& mid : batch_mats[origin]) {
+                                batch_mats[space_id].insert(mid);
+                            }
+                        }
+                    }
+                }
             }
             json::Object o;
             o.emplace("op_index", static_cast<std::int64_t>(i));
@@ -1037,7 +1029,9 @@ http::HttpResponse ProposalStore::incorporate_proposal(
     for (const auto& op_val : *parsed_ops->as_array()) {
         if (op_val.get_string("op") == "compose_spaces") {
             if (const auto* params = op_val.find("params")) {
-                if (const auto* cons = params->find("constituents"); cons && cons->as_array()) {
+                const auto* cons = params->find("constituent_state_ids");
+                if (!cons) cons = params->find("constituents");
+                if (cons && cons->as_array()) {
                     for (const auto& cv : *cons->as_array()) {
                         if (const auto csv = cv.as_string()) {
                             const auto at = csv->find('@');
@@ -1067,8 +1061,8 @@ http::HttpResponse ProposalStore::incorporate_proposal(
         return http::json_error_response(500, "Internal Server Error", "STAGING_ERROR", w.error());
     }
 
-    const auto init_res = run_process(rrsk_bin, {"init", "--store", stage_store.string()});
-    if (!init_res || init_res->exit_code != 0) {
+    const auto init_res = process::run_process(rrsk_bin, {"init", "--store", stage_store.string()});
+    if (!init_res || init_res->exit_code != 0 || init_res->timed_out) {
         const std::string msg = init_res ? (init_res->stderr_text + init_res->stdout_text) : init_res.error();
         save_failure_meta(msg);
         return http::json_error_response(500, "Internal Server Error", "STAGING_INIT_FAILED", msg);
@@ -1096,9 +1090,9 @@ http::HttpResponse ProposalStore::incorporate_proposal(
             save_failure_meta(w.error());
             return http::json_error_response(500, "Internal Server Error", "STAGING_ERROR", w.error());
         }
-        const auto imp_dep = run_process(
+        const auto imp_dep = process::run_process(
             rrsk_bin, {"import-bundle", "--store", stage_store.string(), "--input", dep_file.string()});
-        if (!imp_dep || imp_dep->exit_code != 0) {
+        if (!imp_dep || imp_dep->exit_code != 0 || imp_dep->timed_out) {
             const std::string msg = imp_dep ? (imp_dep->stderr_text + imp_dep->stdout_text) : imp_dep.error();
             save_failure_meta(msg);
             return http::json_error_response(422, "Unprocessable Entity", "DEPENDENCY_IMPORT_FAILED", msg);
@@ -1106,11 +1100,15 @@ http::HttpResponse ProposalStore::incorporate_proposal(
     }
 
     // Execute entire authorized batch atomically in isolated staging store via `rrsk exec`
-    const auto exec_res = run_process(
+    const auto exec_res = process::run_process(
         rrsk_bin, {"exec", "--store", stage_store.string(), "--input", auth_input_path.string()});
     if (!exec_res) {
         save_failure_meta(exec_res.error());
         return http::json_error_response(500, "Internal Server Error", "EXECUTION_ERROR", exec_res.error());
+    }
+    if (exec_res->timed_out) {
+        save_failure_meta("rrsk exec timed out during staging");
+        return http::json_error_response(504, "Gateway Timeout", "EXECUTION_TIMEOUT", "rrsk exec exceeded deadline");
     }
     if (exec_res->exit_code != 0) {
         const auto parsed_exec = json::parse(exec_res->stdout_text);
@@ -1148,7 +1146,7 @@ http::HttpResponse ProposalStore::incorporate_proposal(
     }
 
     // Export atomic SpaceBundle from staging store
-    const auto exp_res = run_process(
+    const auto exp_res = process::run_process(
         rrsk_bin,
         {"export-bundle", "--store", stage_store.string(), "--space", root_space_id, "--output", stage_bundle_path.string()});
     if (!exp_res || exp_res->exit_code != 0) {

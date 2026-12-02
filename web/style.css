@@ -984,6 +984,55 @@ a:focus-visible,
   }
 }
 
+/* Archive & Research workbench perspectives */
+.archive-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 8px;
+}
+.archive-form-grid input,
+.archive-form-grid select,
+.auth-form textarea,
+.auth-form select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 6px 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12.5px;
+  width: 100%;
+}
+.source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.anchor-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #c3dff5;
+  background: #f2f8fe;
+  color: var(--navy);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 11px;
+  font-family: var(--mono);
+  cursor: pointer;
+}
+.anchor-chip:hover {
+  border-color: var(--blue);
+}
+.finding-card {
+  border: 1px solid #cde2d7;
+  background: #f5fbf8;
+  border-radius: 9px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* Revision bar */
 .revision-bar {
   background: var(--surface);

@@ -1,0 +1,123 @@
+{
+  "protocol": "rrsw-analysis/0.1",
+  "request_id": "{{REQ_ID}}",
+  "response_id": "resp-ind-a-001",
+  "manifest_sha256": "{{MANIFEST_SHA}}",
+  "mode": "individual",
+  "elaborator": {
+    "name": "SinteticoTestAgent",
+    "model": "fixture-template"
+  },
+  "sources": [
+    {
+      "record_id": "{{RECORD_A}}",
+      "sha256": "{{SHA_A}}"
+    }
+  ],
+  "coverage": [
+    {
+      "record_id": "{{RECORD_A}}",
+      "status": "analyzed"
+    }
+  ],
+  "assertions": [
+    {
+      "id": "a_degradacao_2018",
+      "kind": "observed_state",
+      "content": "Em 2018 a pastagem apresentava degradação e escoamento superficial rápido durante chuvas intensas.",
+      "epistemic_class": "explicit_report",
+      "subjects": ["pastagem_vale_verde"],
+      "objects": ["agua_escoamento"],
+      "temporality": "2018",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "Em 2018 a pastagem estava degradada e a água escorria rápido na chuva forte."
+        }
+      ]
+    },
+    {
+      "id": "a_mudanca_talhao_alto_2020",
+      "kind": "practice",
+      "content": "Em 2020 a prática de mudança de manejo com palha foi estendida ao talhão alto.",
+      "epistemic_class": "explicit_report",
+      "subjects": ["joana_narradora"],
+      "objects": ["talhao_alto"],
+      "temporality": "2020",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "mudou o manejo",
+          "occurrence": 2,
+          "context_before": "2020 a gente ",
+          "context_after": " também no talhão alto"
+        }
+      ]
+    },
+    {
+      "id": "a_percepcao_chuva_2021",
+      "kind": "condition",
+      "content": "A narradora considera possível que o regime de chuvas em 2021 tenha contribuído para o resultado sem medição controlada.",
+      "epistemic_class": "narrator_perception",
+      "subjects": ["regime_chuvas_2021"],
+      "temporality": "2021",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "Acho que a chuva também ajudou em 2021, embora não dê para separar quanto foi da chuva e quanto foi da palhada sem medir direito."
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "id": "rel_a_mudanca_apos_degradacao",
+      "kind": "succeeded_by",
+      "source_id": "a_degradacao_2018",
+      "target_id": "a_mudanca_talhao_alto_2020",
+      "origin": "explicit",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "a umidade segurou melhor no verão seco."
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "find_a_retencao_umidade",
+      "title": "Transição descrita de solo exposto para manejo conservacionista com retenção de umidade",
+      "kind": "transformation",
+      "antecedent_state": "Pastagem degradada com escoamento rápido na chuva forte (2018).",
+      "process": "Introdução progressiva de cobertura verde, curvas de nível e palhada até o talhão alto (2018-2020).",
+      "resulting_state": "Maior retenção percebida de umidade no verão seco em 2020.",
+      "conditions": "Expansão para o talhão alto mantendo palha no solo.",
+      "triggers": "Escoamento erosivo em chuva forte.",
+      "mechanisms": "Infiltração facilitada por cobertura e curvas de nível (percepção relatada).",
+      "alternative_explanations": "Variação favorável de chuvas em 2021 pode confundir o efeito isolado da palhada.",
+      "support_summary": "Sustentado por duas afirmações explícitas e uma ponderação da própria narradora.",
+      "gaps": "Faltam medições diretas separando efeito climático de efeito da palhada.",
+      "assertion_ids": ["a_degradacao_2018", "a_mudanca_talhao_alto_2020", "a_percepcao_chuva_2021"]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "oq_a_medicao_umidade",
+      "question": "Existem registros pluviométricos ou medições físicas que separem efeito da chuva e da palhada entre 2020 e 2021?",
+      "rationale": "A própria narradora aponta a impossibilidade de isolar as variáveis apenas pela percepção.",
+      "related_ids": ["a_percepcao_chuva_2021", "find_a_retencao_umidade"]
+    }
+  ],
+  "limitations": [
+    {
+      "id": "lim_a_fonte_unica",
+      "description": "Análise restrita ao relato individual A, sem triangulação externa ou dados biofísicos medidos.",
+      "scope": "source:{{RECORD_A}}"
+    }
+  ]
+}

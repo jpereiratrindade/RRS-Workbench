@@ -1,0 +1,73 @@
+{
+  "protocol": "rrsw-analysis/0.1",
+  "request_id": "{{REQ_ID}}",
+  "response_id": "resp-ind-b-001",
+  "manifest_sha256": "{{MANIFEST_SHA}}",
+  "mode": "individual",
+  "elaborator": {
+    "name": "SinteticoTestAgent",
+    "model": "fixture-template"
+  },
+  "sources": [
+    {
+      "record_id": "{{RECORD_B}}",
+      "sha256": "{{SHA_B}}"
+    }
+  ],
+  "coverage": [
+    {
+      "record_id": "{{RECORD_B}}",
+      "status": "analyzed"
+    }
+  ],
+  "assertions": [
+    {
+      "id": "b_memoria_marco_2019",
+      "kind": "temporality",
+      "content": "Marcos recorda a transição principal no Vale Verde como ocorrida em 2019 com compra do rolo-faca, e não em 2018.",
+      "epistemic_class": "narrator_perception",
+      "subjects": ["marcos_narrador"],
+      "objects": ["vale_verde", "rolo_faca"],
+      "temporality": "2019 vs 2018",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_B}}",
+          "sha256": "{{SHA_B}}",
+          "quote": "lá no Vale Verde a mudança forte veio só em 2019, quando compraram o rolo-faca, e não em 2018 como o pessoal comenta."
+        }
+      ]
+    },
+    {
+      "id": "b_plantio_direto_serra_clara",
+      "kind": "practice",
+      "content": "Na Serra Clara o plantio direto parcial elevou aparentemente a matéria orgânica, com variação interanual de rendimento e ausência de análise laboratorial.",
+      "epistemic_class": "explicit_report",
+      "subjects": ["serra_clara"],
+      "objects": ["plantio_direto"],
+      "evidences": [
+        {
+          "record_id": "{{RECORD_B}}",
+          "sha256": "{{SHA_B}}",
+          "quote": "Aqui a gente adotou plantio direto em parte da área, aumentou a matéria orgânica aparente, mas o rendimento variou bastante entre os anos e ainda faltam dados de análise laboratorial."
+        }
+      ]
+    }
+  ],
+  "relations": [],
+  "findings": [],
+  "open_questions": [
+    {
+      "id": "oq_b_dados_laboratoriais",
+      "question": "Há previsão ou arquivo externo de análises laboratoriais para validar a percepção de aumento de matéria orgânica?",
+      "rationale": "O relato B explicita que tais dados faltam.",
+      "related_ids": ["b_plantio_direto_serra_clara"]
+    }
+  ],
+  "limitations": [
+    {
+      "id": "lim_b_sem_eureka",
+      "description": "O relato isolado não sustenta achado causal consolidado (findings vazio intencionalmente).",
+      "scope": "source:{{RECORD_B}}"
+    }
+  ]
+}

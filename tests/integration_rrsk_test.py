@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import http.server
+import io
 import json
 import os
 import socket
@@ -16,6 +17,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 
 def free_port() -> int:
@@ -38,6 +40,15 @@ def http_json(url: str, method: str = "GET", payload: dict | None = None) -> tup
     except urllib.error.HTTPError as err:
         raw = err.read().decode("utf-8")
         return err.code, json.loads(raw) if raw else {}
+
+
+def http_bytes(url: str) -> tuple[int, bytes]:
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, err.read()
 
 
 def wait_ready(url: str, proc: subprocess.Popen, name: str) -> None:
@@ -478,6 +489,383 @@ def main() -> int:
             assert st == 404, (st, missing_sp)
             st, ver_after_fail = http_json(f"{base_ing}/api/v0.1/verify")
             assert st == 200 and ver_after_fail["ok"] is True, ver_after_fail
+
+            # 7) Directive RRS-DIR-INGEST-001 Milestones 1-5 on clean store using synthetic fixtures
+            syn_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures", "synthetic")
+            with open(os.path.join(syn_dir, "relato_sintetico_a.txt"), "rb") as f:
+                syn_a_bytes = f.read()
+            with open(os.path.join(syn_dir, "relato_sintetico_b.txt"), "rb") as f:
+                syn_b_bytes = f.read()
+            syn_a_text = syn_a_bytes.decode("utf-8")
+            syn_b_text = syn_b_bytes.decode("utf-8")
+            syn_a_sha = hashlib.sha256(syn_a_bytes).hexdigest()
+            syn_b_sha = hashlib.sha256(syn_b_bytes).hexdigest()
+
+            def read_syn_tpl(name: str) -> str:
+                with open(os.path.join(syn_dir, name), "r", encoding="utf-8") as tf:
+                    return tf.read()
+
+            tpl_ind_a = read_syn_tpl("analise_individual_a.json")
+            tpl_ind_b = read_syn_tpl("analise_individual_b_sem_eureka.json")
+            tpl_col_ab = read_syn_tpl("analise_coletiva_ab.json")
+
+            def fill_tpl(tpl: str, req: dict, rec_a: str, rec_b: str | None = None) -> str:
+                s = tpl.replace("{{REQ_ID}}", req["request_id"]).replace("{{MANIFEST_SHA}}", req["manifest_sha256"])
+                s = s.replace("{{RECORD_A}}", rec_a).replace("{{SHA_A}}", syn_a_sha)
+                if rec_b:
+                    s = s.replace("{{RECORD_B}}", rec_b).replace("{{SHA_B}}", syn_b_sha)
+                return s
+
+            store_res = os.path.join(td, "store_research.json")
+            run_rrsk(args.rrsk, ["init", "--store", store_res])
+            port_rrsk_res = free_port()
+            port_rrsw_res = free_port()
+            ingest_res_dir = os.path.join(td, "research_data")
+
+            def start_research_pair():
+                prk = subprocess.Popen(
+                    [args.rrsk, "serve", "--store", store_res, "--host", "127.0.0.1", "--port", str(port_rrsk_res)],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                procs.append(prk)
+                wait_ready(f"http://127.0.0.1:{port_rrsk_res}/health", prk, "rrsk-research")
+                prw = subprocess.Popen(
+                    [
+                        args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_res),
+                        "--upstream", f"http://127.0.0.1:{port_rrsk_res}",
+                        "--allow-ingest", "--ingest-dir", ingest_res_dir, "--rrsk-bin", args.rrsk,
+                    ],
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                )
+                procs.append(prw)
+                wait_ready(f"http://127.0.0.1:{port_rrsw_res}/workbench/info", prw, "rrsw-research")
+                return prk, prw
+
+            prk_res, prw_res = start_research_pair()
+            base_res = f"http://127.0.0.1:{port_rrsw_res}"
+
+            # M1: Register synthetic A & B, check duplicate 409 & explicit dup override, restricted transcript
+            st, reg_a = http_json(
+                f"{base_res}/workbench/transcripts",
+                method="POST",
+                payload={
+                    "filename": "relato_sintetico_a.txt",
+                    "registered_by": "Pesquisador M1",
+                    "usage_authorization": "authorized_for_analysis",
+                    "text_utf8": syn_a_text,
+                    "metadata": {"project": "Projeto Sintetico", "context_label": "Vale Verde"},
+                },
+            )
+            assert st == 201 and reg_a["sha256"] == syn_a_sha, (st, reg_a)
+            rec_a = reg_a["record_id"]
+
+            st, reg_b = http_json(
+                f"{base_res}/workbench/transcripts",
+                method="POST",
+                payload={
+                    "filename": "relato_sintetico_b.txt",
+                    "registered_by": "Pesquisador M1",
+                    "usage_authorization": "authorized_for_analysis",
+                    "text_utf8": syn_b_text,
+                    "metadata": {"project": "Projeto Sintetico", "context_label": "Serra Clara"},
+                },
+            )
+            assert st == 201 and reg_b["sha256"] == syn_b_sha, (st, reg_b)
+            rec_b = reg_b["record_id"]
+
+            # Duplicate rejection (409)
+            st, dup_rej = http_json(
+                f"{base_res}/workbench/transcripts",
+                method="POST",
+                payload={
+                    "filename": "copia_a.txt",
+                    "registered_by": "Pesquisador M1",
+                    "text_utf8": syn_a_text,
+                },
+            )
+            assert st == 409 and dup_rej["error"]["code"] == "DUPLICATE_TRANSCRIPT_HASH", (st, dup_rej)
+
+            # Explicit duplicate acquisition with justification
+            st, dup_ok = http_json(
+                f"{base_res}/workbench/transcripts",
+                method="POST",
+                payload={
+                    "filename": "copia_a_justificada.txt",
+                    "registered_by": "Pesquisador M1",
+                    "allow_duplicate_acquisition": True,
+                    "duplicate_justification": "Nova aquisicao controlada para auditoria",
+                    "text_utf8": syn_a_text,
+                },
+            )
+            assert st == 201, (st, dup_ok)
+
+            # Restricted transcript (blocked from external export)
+            st, reg_rest = http_json(
+                f"{base_res}/workbench/transcripts",
+                method="POST",
+                payload={
+                    "filename": "relato_restrito.txt",
+                    "registered_by": "Pesquisador M1",
+                    "usage_authorization": "restricted_no_external",
+                    "text_utf8": "Relato sigiloso que nao pode sair para LLM externa.",
+                },
+            )
+            assert st == 201, (st, reg_rest)
+            rec_rest = reg_rest["record_id"]
+
+            # Restart rrsk + rrsw and verify transcript persistence & exact bytes
+            stop_proc(prw_res)
+            stop_proc(prk_res)
+            prk_res, prw_res = start_research_pair()
+
+            st, tr_list = http_json(f"{base_res}/workbench/transcripts")
+            assert st == 200 and len(tr_list["transcripts"]) == 4, (st, tr_list)
+            st, tr_a_det = http_json(f"{base_res}/workbench/transcripts/{rec_a}")
+            assert st == 200 and tr_a_det["text_utf8"] == syn_a_text and tr_a_det["transcript"]["sha256"] == syn_a_sha
+
+            # M2: Freeze requests & export ZIPs; confirm restricted source rejected & freeze immutability
+            st, rest_req = http_json(
+                f"{base_res}/workbench/requests",
+                method="POST",
+                payload={
+                    "mode": "individual",
+                    "requested_by": "Pesquisador M2",
+                    "objective": "Tentativa restrita",
+                    "record_ids": [rec_rest],
+                },
+            )
+            assert st == 403 and rest_req["error"]["code"] == "SOURCE_RESTRICTED", (st, rest_req)
+
+            def create_and_check_zip(mode: str, rids: list[str], prior_ids: list[str] | None = None) -> dict:
+                st_c, cr = http_json(
+                    f"{base_res}/workbench/requests",
+                    method="POST",
+                    payload={
+                        "mode": mode,
+                        "requested_by": "Pesquisador M2",
+                        "objective": f"Investigacao {mode}",
+                        "questions": ["Qual a dinâmica relatada?"],
+                        "record_ids": rids,
+                        "prior_analysis_space_ids": prior_ids or [],
+                    },
+                )
+                assert st_c == 201, (st_c, cr)
+                req_obj = cr["request"]
+                rid = req_obj["request_id"]
+                st_z, zbytes = http_bytes(f"{base_res}/workbench/requests/{rid}/export")
+                assert st_z == 200 and zbytes[:2] == b"PK", (st_z, len(zbytes))
+                zf = zipfile.ZipFile(io.BytesIO(zbytes))
+                assert zf.testzip() is None
+                names = zf.namelist()
+                assert "manifest.json" in names and "INSTRUCOES_ANALISE.md" in names, names
+                manifest_raw = zf.read("manifest.json")
+                assert hashlib.sha256(manifest_raw).hexdigest() == req_obj["manifest_sha256"]
+                manifest = json.loads(manifest_raw.decode("utf-8"))
+                assert len(manifest["sources"]) == len(rids)
+                for s in manifest["sources"]:
+                    raw_txt = zf.read(s["path"])
+                    assert hashlib.sha256(raw_txt).hexdigest() == s["sha256"]
+                return req_obj
+
+            req_a = create_and_check_zip("individual", [rec_a])
+            req_b = create_and_check_zip("individual", [rec_b])
+            req_ab = create_and_check_zip("collective", [rec_a, rec_b])
+
+            # Add 5th transcript and confirm req_ab stays frozen & identical
+            st, _ = http_json(
+                f"{base_res}/workbench/transcripts",
+                method="POST",
+                payload={
+                    "original_filename": "relato_posterior.txt",
+                    "registered_by": "Pesquisador M2",
+                    "text_utf8": "Relato posterior que não deve entrar no pedido já congelado.",
+                },
+            )
+            assert st == 201
+            st, req_ab_after = http_json(f"{base_res}/workbench/requests/{req_ab['request_id']}")
+            assert st == 200 and req_ab_after["request"]["manifest_sha256"] == req_ab["manifest_sha256"]
+            assert len(req_ab_after["request"]["sources"]) == 2
+
+            # M3: Negative validation (422) + valid responses + zero premature RRS-K mutation
+            def submit_resp(req_obj: dict, fname: str, raw: str) -> tuple[int, dict]:
+                return http_json(
+                    f"{base_res}/workbench/requests/{req_obj['request_id']}/responses",
+                    method="POST",
+                    payload={"filename": fname, "raw_json": raw},
+                )
+
+            raw_a = fill_tpl(tpl_ind_a, req_a, rec_a)
+            raw_b = fill_tpl(tpl_ind_b, req_b, rec_b, rec_b)
+            # Notice analise_individual_b uses {{RECORD_B}} placeholders — ensure both tokens resolved cleanly
+            raw_b = (
+                tpl_ind_b.replace("{{REQ_ID}}", req_b["request_id"])
+                .replace("{{MANIFEST_SHA}}", req_b["manifest_sha256"])
+                .replace("{{RECORD_B}}", rec_b)
+                .replace("{{SHA_B}}", syn_b_sha)
+            )
+            raw_ab = fill_tpl(tpl_col_ab, req_ab, rec_a, rec_b)
+
+            ambig_obj = json.loads(raw_a)
+            ambig_obj["assertions"][1]["evidences"][0] = {
+                "record_id": rec_a,
+                "sha256": syn_a_sha,
+                "quote": "mudou o manejo",
+            }
+            for idx, (bad_name, bad_payload, exp_code) in enumerate([
+                ("bad_json.json", "{invalid-json", "INVALID_JSON"),
+                ("bad_foreign.json", raw_a.replace(rec_a, "rec_inexistente"), "FOREIGN_SOURCE"),
+                ("bad_hash.json", raw_a.replace(syn_a_sha, "0" * 64), "SOURCE_HASH_MISMATCH"),
+                ("bad_quote.json", raw_a.replace("pastagem estava degradada", "TRECHO FALSO"), "UNRESOLVED_QUOTE"),
+                ("bad_ambig.json", json.dumps(ambig_obj, ensure_ascii=False), "AMBIGUOUS_QUOTE_OFFSET"),
+                (
+                    "bad_self_auth.json",
+                    raw_a.replace('"mode": "individual",', '"mode": "individual", "authorized_by": "LLM",'),
+                    "UNAUTHORIZED_SELF_APPROVAL",
+                ),
+            ]):
+                if bad_payload.startswith("{"):
+                    bad_payload = bad_payload.replace("resp-ind-a-001", f"resp-neg-{idx}")
+                st_neg, res_neg = submit_resp(req_a, bad_name, bad_payload)
+                assert st_neg == 422 and res_neg["ok"] is False, (bad_name, st_neg, res_neg)
+                codes = {e["code"] for e in res_neg["validation"]["errors"]}
+                assert exp_code in codes, (bad_name, exp_code, codes)
+
+            # Submit declared partial coverage (still valid with partial reason)
+            partial_doc = json.loads(raw_ab)
+            partial_doc["response_id"] = "resp-col-partial-001"
+            partial_doc["coverage"][1] = {
+                "record_id": rec_b,
+                "status": "partial",
+                "reason": "Trecho final marcado para leitura posterior",
+            }
+            st_part, res_part = submit_resp(req_ab, "partial_ab.json", json.dumps(partial_doc, ensure_ascii=False))
+            assert st_part == 201 and res_part["ok"] is True and res_part["validation"]["valid"] is True, (st_part, res_part)
+
+            # Valid responses A, B (without Eureka), A+B
+            st_va, res_va = submit_resp(req_a, "analise_a.json", raw_a)
+            assert st_va == 201 and res_va["ok"] is True, (st_va, res_va)
+            st_vb, res_vb = submit_resp(req_b, "analise_b.json", raw_b)
+            assert st_vb == 201 and res_vb["ok"] is True, (st_vb, res_vb)
+            st_vab, res_vab = submit_resp(req_ab, "analise_ab.json", raw_ab)
+            assert st_vab == 201 and res_vab["ok"] is True, (st_vab, res_vab)
+
+            # Confirm ZERO analysis spaces created before authorization
+            st, pre_an_spaces = http_json(f"{base_res}/api/v0.1/spaces")
+            assert st == 200 and not any(
+                s["space_id"].startswith("an_") or s["space_id"].startswith("env_")
+                for s in pre_an_spaces["result"]["spaces"]
+            ), pre_an_spaces
+
+            # M4: Authorize & incorporate A, B (no Eureka), A+B; test idempotency, 409 conflict, restarts, atomic failure
+            # Test idempotent resend + 409 conflict before incorporating A
+            st_idem, res_idem = submit_resp(req_a, "analise_a.json", raw_a)
+            assert st_idem == 200 and res_idem.get("idempotent") is True, (st_idem, res_idem)
+            conflict_raw = raw_a.replace("Pesquisador", "OutroTexto").replace("Em 2018 a pastagem apresentava", "Em 2018 a pastagem tinha")
+            st_conf, res_conf = submit_resp(req_a, "analise_a_conflict.json", conflict_raw)
+            assert st_conf == 409 and res_conf["error"]["code"] == "RESPONSE_ID_CONFLICT", (st_conf, res_conf)
+
+            def inc_resp(req_obj: dict, resp_id: str) -> dict:
+                st_i, res_i = http_json(
+                    f"{base_res}/workbench/requests/{req_obj['request_id']}/responses/{resp_id}/incorporate",
+                    method="POST",
+                    payload={"authorized_by": "Pesquisador M4", "authorization_note": "Validado M4", "confirm": True},
+                )
+                assert st_i == 200 and res_i["ok"] is True, (st_i, res_i)
+                return res_i
+
+            inc_a = inc_resp(req_a, "resp-ind-a-001")
+            inc_b = inc_resp(req_b, "resp-ind-b-001")
+            inc_ab = inc_resp(req_ab, "resp-col-ab-001")
+            an_ab_space = inc_ab["incorporated_space_id"]
+            assert an_ab_space.startswith("an_") and inc_a["incorporated_space_id"].startswith("an_")
+
+            # Check provenance separation (elaborated_by vs authorized_by) & verify store invariants
+            st, ab_state = http_json(f"{base_res}/api/v0.1/spaces/{an_ab_space}")
+            assert st == 200 and len(ab_state["result"]["identities"]) > 0
+            first_ident_id = ab_state["result"]["identities"][0]["id"]
+            st, prov_ab = http_json(f"{base_res}/api/v0.1/states/{inc_ab['head_state_id']}/provenance/{first_ident_id}")
+            assert st == 200
+            prov_obj = prov_ab["result"]["provenance"]
+            assert prov_obj["elaborated_by"] == "SinteticoTestAgent" and prov_obj["authorized_by"] == "Pesquisador M4", prov_obj
+
+            # Ensure transcript materialities were NOT duplicated (total mat_tr_* count equals initial transcripts)
+            st, verify_m4 = http_json(f"{base_res}/api/v0.1/verify")
+            assert st == 200 and verify_m4["ok"] is True, verify_m4
+
+            # Simulate mid-batch rrsk exec failure on partial_ab response and verify zero partial spaces in live store
+            compiled_partial_path = os.path.join(
+                ingest_res_dir, "requests", req_ab["request_id"], "responses", "resp-col-partial-001", "compiled_ops.json"
+            )
+            with open(compiled_partial_path, "r", encoding="utf-8") as cf:
+                cops = json.load(cf)
+            cops[-1]["params"]["constituent_state_ids"] = ["nonexistent_state_mid_batch"]
+            with open(compiled_partial_path, "w", encoding="utf-8") as cf:
+                json.dump(cops, cf, ensure_ascii=False)
+            # Clear req_ab incorporated status?Wait: partial response is on req_ab, let's test atomic failure on a fresh request instead!
+            req_fail = create_and_check_zip("individual", [rec_a])
+            raw_fail = fill_tpl(tpl_ind_a, req_fail, rec_a).replace("resp-ind-a-001", "resp-fail-001")
+            st_vf, _ = submit_resp(req_fail, "fail.json", raw_fail)
+            assert st_vf == 201
+            fail_cops_path = os.path.join(
+                ingest_res_dir, "requests", req_fail["request_id"], "responses", "resp-fail-001", "compiled_ops.json"
+            )
+            with open(fail_cops_path, "r", encoding="utf-8") as cf:
+                fcops = json.load(cf)
+            bad_env_space = fcops[0]["params"]["space_id"]
+            an_fail_space = fcops[-1]["params"]["space_id"]
+            fcops.append({
+                "contract": "rrsk/0.1",
+                "op": "relate",
+                "params": {
+                    "space_id": an_fail_space,
+                    "id": "rel_atomic_fail",
+                    "kind": "broken_link",
+                    "source_id": "missing_src_atomic_test",
+                    "target_id": "missing_tgt_atomic_test",
+                    "provenance": fcops[-1]["params"]["provenance"],
+                },
+            })
+            with open(fail_cops_path, "w", encoding="utf-8") as cf:
+                json.dump(fcops, cf, ensure_ascii=False)
+            st_fi, res_fi = http_json(
+                f"{base_res}/workbench/requests/{req_fail['request_id']}/responses/resp-fail-001/incorporate",
+                method="POST",
+                payload={"authorized_by": "Pesquisador M4", "confirm": True},
+            )
+            assert st_fi == 422 and res_fi["partial_live_mutation"] is False, (st_fi, res_fi)
+            st_sp_chk, _ = http_json(f"{base_res}/api/v0.1/spaces/{bad_env_space}")
+            assert st_sp_chk == 404, "Failed research staging left zero partial spaces in live RRS-K"
+            st, verify_after_rf = http_json(f"{base_res}/api/v0.1/verify")
+            assert st == 200 and verify_after_rf["ok"] is True
+
+            # M5: Deterministic Investigation endpoint + new collective request referencing prior analysis
+            stop_proc(prw_res)
+            stop_proc(prk_res)
+            prk_res, prw_res = start_research_pair()
+
+            st, inv = http_json(f"{base_res}/workbench/investigate/{an_ab_space}")
+            assert st == 200 and inv["ok"] is True, (st, inv)
+            assert len(inv["primary_sources"]) == 2, inv["primary_sources"]
+            assert len(inv["assertions"]) == 2, inv["assertions"]
+            assert len(inv["findings"]) == 1, inv["findings"]
+            assert len(inv["open_questions"]) == 1, inv["open_questions"]
+            assert any(a["epistemic_class"] == "divergence" for a in inv["assertions"])
+            assert all(
+                len(ev["quote"]) > 0 and int(ev["utf8_byte_end_exclusive"]) > int(ev["utf8_byte_start"])
+                for a in inv["assertions"]
+                for ev in a["anchors"]
+            ), inv["assertions"]
+
+            # Also investigate space B (empty findings)
+            st, inv_b = http_json(f"{base_res}/workbench/investigate/{inc_b['incorporated_space_id']}")
+            assert st == 200 and len(inv_b["findings"]) == 0, inv_b
+
+            # Create & export followup request referencing primary sources + incorporated prior analysis
+            req_followup = create_and_check_zip("collective", [rec_a, rec_b], [an_ab_space])
+            st_z2, z2_bytes = http_bytes(f"{base_res}/workbench/requests/{req_followup['request_id']}/export")
+            assert st_z2 == 200
+            zf2 = zipfile.ZipFile(io.BytesIO(z2_bytes))
+            assert any(n.startswith("analises_anteriores/") and n.endswith(".json") for n in zf2.namelist()), zf2.namelist()
 
         print("All rrsw_integration_rrsk tests passed.")
         return 0

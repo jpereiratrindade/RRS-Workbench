@@ -17,7 +17,10 @@ add_library(rrsw_core STATIC
     src/http.cpp
     src/sha256.cpp
     src/json.cpp
+    src/process.cpp
+    src/zip.cpp
     src/ingest.cpp
+    src/research.cpp
     src/upstream.cpp
     src/server.cpp
 )

@@ -20,6 +20,13 @@
     ingestProposals: [],
     activeProposalId: null,
     activeProposalDetail: null,
+    transcripts: [],
+    priorAnalyses: [],
+    activeTranscriptDetail: null,
+    requests: [],
+    activeRequestId: null,
+    activeRequestDetail: null,
+    activeInvestigation: null,
     uiState: {
       networkSearch: "",
       showEdgeLabels: false,
@@ -34,6 +41,12 @@
       compareLeftId: "",
       compareRightId: "",
       compareStates: new Map(),
+      archiveSearch: "",
+      archiveRegisteredBy: "",
+      selectedRecordIds: new Set(),
+      investigateSourceFilter: "",
+      investigateEpiFilter: "",
+      investigateAnchor: null,
     },
   };
 
@@ -45,6 +58,8 @@
     compareSeq: 0,
     provenanceSeq: 0,
     ingestSeq: 0,
+    archiveSeq: 0,
+    researchSeq: 0,
     refreshCtrl: null,
     spaceCtrl: null,
     stateCtrl: null,
@@ -52,6 +67,8 @@
     compareCtrl: null,
     provenanceCtrl: null,
     ingestCtrl: null,
+    archiveCtrl: null,
+    researchCtrl: null,
   };
 
   function nextSignal(ctrlKey) {
@@ -270,6 +287,53 @@
 
   function renderStage() {
     renderActiveTabButtons();
+
+    if (appState.activeTab === "archive") {
+      const analyses =
+        appState.priorAnalyses && appState.priorAnalyses.length > 0
+          ? appState.priorAnalyses
+          : (appState.spaces || []).filter((s) => s.space_id && s.space_id.startsWith("an_"));
+      Views.renderArchiveView(dom.mainStage, {
+        info: appState.info,
+        transcripts: appState.transcripts,
+        analyses,
+        activeTranscriptDetail: appState.activeTranscriptDetail,
+        uiState: appState.uiState,
+        onUploadTranscripts: (files, opts) => handleUploadTranscripts(files, opts),
+        onSelectTranscript: (recordId) => loadTranscriptDetail(recordId),
+        onOpenRequestComposer: (mode, recordIds, availAnalyses) =>
+          openRequestComposer(mode, recordIds, availAnalyses, []),
+        onLoadInvestigation: (spaceId) => loadInvestigation(spaceId, true),
+      });
+      return;
+    }
+
+    if (appState.activeTab === "research") {
+      Views.renderResearchView(dom.mainStage, {
+        info: appState.info,
+        requests: appState.requests,
+        activeRequestDetail: appState.activeRequestDetail,
+        activeInvestigation: appState.activeInvestigation,
+        uiState: appState.uiState,
+        onSelectRequest: (requestId) => loadRequestDetail(requestId, false),
+        onExportRequestZip: (requestId) => handleExportRequestZip(requestId),
+        onCancelRequest: (requestId) => handleCancelRequest(requestId),
+        onSubmitResponse: (requestId, filename, rawJson) =>
+          handleSubmitRequestResponse(requestId, filename, rawJson),
+        onRejectResponse: (requestId, responseId) =>
+          handleRejectRequestResponse(requestId, responseId),
+        onIncorporateResponse: (requestId, responseId, payload) =>
+          handleIncorporateRequestResponse(requestId, responseId, payload),
+        onLoadInvestigation: (spaceId) => loadInvestigation(spaceId, false),
+        onNewRequestFromAnalysis: (inv) => handleNewRequestFromAnalysis(inv),
+        onOpenSpace: (spaceId) => {
+          appState.activeTab = "network";
+          selectSpace(spaceId);
+        },
+        onSelect: (sel) => selectResource(sel),
+      });
+      return;
+    }
 
     if (appState.activeTab === "ingest") {
       Views.renderIngestView(dom.mainStage, {
@@ -1100,6 +1164,388 @@
     }
   }
 
+  async function refreshArchive() {
+    try {
+      const res = await Api.listTranscripts();
+      appState.transcripts = res.transcripts || [];
+      appState.priorAnalyses =
+        res.analyses ||
+        (appState.spaces || []).filter((s) => s.space_id && s.space_id.startsWith("an_"));
+      if (appState.activeTranscriptDetail?.transcript?.record_id) {
+        const stillThere = appState.transcripts.some(
+          (t) => t.record_id === appState.activeTranscriptDetail.transcript.record_id
+        );
+        if (!stillThere) {
+          appState.activeTranscriptDetail = null;
+        }
+      }
+      if (appState.activeTab === "archive") {
+        renderStage();
+      }
+    } catch {
+      // Non-fatal in mocked or legacy environments without /workbench/transcripts
+    }
+  }
+
+  async function refreshRequests() {
+    try {
+      const res = await Api.listRequests();
+      appState.requests = res.requests || [];
+      if (appState.activeRequestId) {
+        const stillThere = appState.requests.some((r) => r.request_id === appState.activeRequestId);
+        if (stillThere) {
+          await loadRequestDetail(appState.activeRequestId, false);
+          return;
+        }
+        appState.activeRequestId = null;
+        appState.activeRequestDetail = null;
+      } else if (appState.requests.length > 0 && appState.activeTab === "research") {
+        await loadRequestDetail(appState.requests[0].request_id, false);
+        return;
+      }
+      if (appState.activeTab === "research") {
+        renderStage();
+      }
+    } catch {
+      // Non-fatal in mocked environments without /workbench/requests
+    }
+  }
+
+  async function loadTranscriptDetail(recordId) {
+    const seq = ++guards.archiveSeq;
+    const signal = nextSignal("archiveCtrl");
+    try {
+      const detail = await Api.getTranscript(recordId, { signal });
+      if (seq !== guards.archiveSeq) return;
+      appState.activeTranscriptDetail = detail;
+      renderStage();
+    } catch (err) {
+      if (isAbortError(err) || seq !== guards.archiveSeq) return;
+      showNotice(`Erro ao ler transcrição ${recordId}: ${err.message}`, true);
+    }
+  }
+
+  async function handleUploadTranscripts(files, opts) {
+    let okCount = 0;
+    let lastRecordId = null;
+    for (const f of files) {
+      try {
+        const buf = new Uint8Array(await f.arrayBuffer());
+        let textUtf8 = "";
+        try {
+          textUtf8 = new TextDecoder("utf-8", { fatal: true }).decode(buf);
+        } catch {
+          showNotice(`Arquivo ${f.name} não é UTF-8 válido.`, true);
+          continue;
+        }
+        const res = await Api.registerTranscript({
+          filename: f.name || "transcricao.txt",
+          registered_by: opts.registered_by,
+          usage_authorization: opts.usage_authorization,
+          allow_duplicate_acquisition: Boolean(opts.allow_duplicate_acquisition),
+          duplicate_justification: opts.duplicate_justification || "",
+          metadata: opts.metadata || {},
+          text_utf8: textUtf8,
+        });
+        okCount += 1;
+        lastRecordId = res.record_id || res.transcript?.record_id || lastRecordId;
+      } catch (err) {
+        if (err.code === "DUPLICATE_TRANSCRIPT_HASH" || err.code === "DUPLICATE_TRANSCRIPT") {
+          const existingId = err.payload?.existing_record_id || err.payload?.error?.existing_record_id || "";
+          openModal("Materialidade duplicada detectada", [
+            el("p", {
+              textContent: `O arquivo "${f.name}" tem conteúdo idêntico (mesmo SHA-256) a um registro já preservado${
+                existingId ? ` (${existingId})` : ""
+              }. Para registrar nova aquisição intencional, marque a opção "Permitir aquisição duplicada" e informe a justificativa.`,
+            }),
+          ]);
+        } else {
+          showNotice(`Erro ao registrar ${f.name}: ${err.message}`, true);
+        }
+      }
+    }
+    if (okCount > 0) {
+      showNotice(`${okCount} transcrição(ões) preservada(s) no RRS-K.`);
+      await Promise.all([refreshSpacesAndHealth(), refreshArchive()]);
+      if (lastRecordId) {
+        await loadTranscriptDetail(lastRecordId);
+      }
+    }
+  }
+
+  function openRequestComposer(mode, recordIds, availAnalyses, preselectedPriorIds = []) {
+    const allowedTranscripts = (recordIds || [])
+      .map((id) => appState.transcripts.find((t) => t.record_id === id))
+      .filter(Boolean);
+    const blocked = allowedTranscripts.filter(
+      (t) => t.usage_authorization === "restricted_no_external"
+    );
+    if (blocked.length > 0) {
+      showNotice(
+        `Bloqueado: ${blocked.map((b) => b.original_filename || b.record_id).join(", ")} possui restrição de exportação externa.`,
+        true
+      );
+      return;
+    }
+
+    const reqByInput = el("input", {
+      type: "text",
+      className: "search-input",
+      placeholder: "Solicitante (obrigatório)",
+    });
+    reqByInput.value = appState.uiState.archiveRegisteredBy || "investigador";
+    const objectiveInput = el("input", {
+      type: "text",
+      className: "search-input",
+      placeholder: "Objetivo da investigação (ex.: mapear processos e divergências)",
+    });
+    objectiveInput.value =
+      mode === "individual"
+        ? "Elaborar análise estruturada da transcrição selecionada segundo rrsw-analysis/0.1."
+        : "Elaborar análise comparativa/coletiva das fontes selecionadas segundo rrsw-analysis/0.1.";
+    const questionsInput = el("textarea", {
+      className: "search-input",
+      rows: 4,
+      placeholder: "Uma questão investigativa por linha (opcional)",
+    });
+    questionsInput.value =
+      "Quais processos, mudanças de prática e evidências sustentadas pelos relatos?\nQuais divergências ou lacunas permanecem abertas?";
+
+    const priorSelected = new Set(preselectedPriorIds || []);
+    const analysesList =
+      availAnalyses && availAnalyses.length > 0
+        ? availAnalyses
+        : appState.priorAnalyses && appState.priorAnalyses.length > 0
+        ? appState.priorAnalyses
+        : (appState.spaces || []).filter((s) => s.space_id && s.space_id.startsWith("an_"));
+
+    const priorBox =
+      analysesList.length > 0
+        ? el(
+            "div",
+            { className: "checklist-box" },
+            analysesList.map((a) => {
+              const sid = a.space_id;
+              const cb = el("input", { type: "checkbox", value: sid });
+              cb.checked = priorSelected.has(sid);
+              cb.addEventListener("change", () => {
+                if (cb.checked) priorSelected.add(sid);
+                else priorSelected.delete(sid);
+              });
+              return el("label", { className: "checkbox-inline" }, [
+                cb,
+                el("span", { className: "mono", textContent: `${sid} (${a.head_state_id || "head"})` }),
+              ]);
+            })
+          )
+        : el("p", { className: "muted-small", textContent: "Nenhuma análise prévia incorporada disponível." });
+
+    const cancelBtn = el("button", {
+      type: "button",
+      className: "btn btn-ghost",
+      textContent: "Cancelar",
+      onClick: () => dom.modal.close(),
+    });
+    const createBtn = el("button", {
+      type: "button",
+      className: "btn btn-primary",
+      textContent: "Congelar solicitação",
+    });
+
+    createBtn.addEventListener("click", async () => {
+      const requestedBy = reqByInput.value.trim();
+      const objective = objectiveInput.value.trim();
+      if (!requestedBy || !objective) {
+        showNotice("Informe solicitante e objetivo da solicitação.", true);
+        return;
+      }
+      const questions = questionsInput.value
+        .split(/\r?\n/)
+        .map((q) => q.trim())
+        .filter(Boolean);
+      createBtn.disabled = true;
+      try {
+        const res = await Api.createRequest({
+          mode,
+          requested_by: requestedBy,
+          objective,
+          questions,
+          record_ids: recordIds,
+          prior_analysis_space_ids: Array.from(priorSelected),
+        });
+        dom.modal.close();
+        appState.uiState.archiveRegisteredBy = requestedBy;
+        appState.activeTab = "research";
+        await refreshRequests();
+        if (res.request?.request_id) {
+          await loadRequestDetail(res.request.request_id, true);
+        }
+        showNotice(`Solicitação congelada: ${res.request?.request_id || "OK"}`);
+      } catch (err) {
+        showNotice(`Erro ao criar solicitação: ${err.message}`, true);
+        createBtn.disabled = false;
+      }
+    });
+
+    openModal("Preparar solicitação de análise externa", [
+      el("div", { className: "kv-grid" }, [
+        el("span", { className: "kv-key", textContent: "Modo" }),
+        el("span", { className: "mono", textContent: mode }),
+        el("span", { className: "kv-key", textContent: "Fontes congeladas" }),
+        el("span", { className: "mono", textContent: recordIds.join(", ") }),
+      ]),
+      el("p", {
+        className: "muted-small",
+        textContent:
+          "Após criada, esta solicitação preserva exatamente as fontes, versões e hashes selecionados; inclusões posteriores no acervo não a alteram.",
+      }),
+      el("label", { className: "modal-field" }, [el("span", { textContent: "Solicitante" }), reqByInput]),
+      el("label", { className: "modal-field" }, [el("span", { textContent: "Objetivo" }), objectiveInput]),
+      el("label", { className: "modal-field" }, [el("span", { textContent: "Questões (uma por linha)" }), questionsInput]),
+      el("div", { className: "modal-field" }, [el("span", { textContent: "Análises prévias a incluir" }), priorBox]),
+      el("div", { className: "modal-actions" }, [cancelBtn, createBtn]),
+    ]);
+  }
+
+  async function loadRequestDetail(requestId, switchTab = false) {
+    const seq = ++guards.researchSeq;
+    const signal = nextSignal("researchCtrl");
+    try {
+      const detail = await Api.getRequest(requestId, { signal });
+      if (seq !== guards.researchSeq) return;
+      appState.activeRequestId = requestId;
+      appState.activeRequestDetail = detail;
+      if (switchTab) {
+        appState.activeTab = "research";
+      }
+      renderStage();
+    } catch (err) {
+      if (isAbortError(err) || seq !== guards.researchSeq) return;
+      showNotice(`Erro ao carregar solicitação ${requestId}: ${err.message}`, true);
+    }
+  }
+
+  async function handleExportRequestZip(requestId) {
+    try {
+      const resp = await fetch(Api.exportRequestUrl(requestId), { cache: "no-store" });
+      if (!resp.ok) {
+        let msg = `Erro HTTP ${resp.status}`;
+        try {
+          const j = await resp.json();
+          msg = j.error?.message || msg;
+        } catch {}
+        throw new Error(msg);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `RRS_REQUEST_${requestId}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showNotice(`Pacote RRS_REQUEST_${requestId}.zip exportado.`);
+      await refreshRequests();
+    } catch (err) {
+      showNotice(`Erro ao exportar ZIP de ${requestId}: ${err.message}`, true);
+    }
+  }
+
+  async function handleCancelRequest(requestId) {
+    try {
+      await Api.cancelRequest(requestId, "Cancelado na interface");
+      showNotice(`Solicitação ${requestId} cancelada.`);
+      await refreshRequests();
+    } catch (err) {
+      showNotice(`Erro ao cancelar ${requestId}: ${err.message}`, true);
+    }
+  }
+
+  async function handleSubmitRequestResponse(requestId, filename, rawJson) {
+    try {
+      const res = await Api.submitRequestResponse(requestId, { filename, raw_json: rawJson });
+      const val = res.validation || {};
+      const rid = res.response?.response_id || res.response_id || "pronto para revisão";
+      if (val.valid || res.ok) {
+        showNotice(`Retorno recebido e validado: ${rid}.`);
+      } else {
+        showNotice(`Retorno preservado com ${(val.errors || []).length} erro(s) de validação.`, true);
+      }
+      await refreshRequests();
+    } catch (err) {
+      if (err.code === "RESPONSE_ID_CONFLICT") {
+        showNotice(`Conflito de idempotência: response_id já existe com conteúdo diferente.`, true);
+      } else {
+        showNotice(`Erro ao receber retorno: ${err.message}`, true);
+      }
+    }
+  }
+
+  async function handleRejectRequestResponse(requestId, responseId) {
+    try {
+      await Api.rejectRequestResponse(requestId, responseId, "Rejeitado pelo investigador na revisão");
+      showNotice(`Retorno ${responseId} rejeitado.`);
+      await refreshRequests();
+    } catch (err) {
+      showNotice(`Erro ao rejeitar retorno ${responseId}: ${err.message}`, true);
+    }
+  }
+
+  async function handleIncorporateRequestResponse(requestId, responseId, payload) {
+    try {
+      const res = await Api.incorporateRequestResponse(requestId, responseId, payload);
+      const spId = res.incorporated_space_id || res.root_space_id;
+      showNotice(
+        `Análise constituída atomicamente em ${spId} (${res.applied_transitions} transições).`
+      );
+      await Promise.all([refreshSpacesAndHealth(), refreshRequests(), refreshArchive()]);
+      if (spId) {
+        await loadInvestigation(spId, true);
+      }
+    } catch (err) {
+      await refreshRequests();
+      const failedOp = err.payload?.failed_op_index;
+      openModal("Falha na incorporação da análise", [
+        el("p", {
+          textContent: `O RRS-K rejeitou a constituição (${err.code || err.status || "erro"})${
+            typeof failedOp === "number" && failedOp >= 0 ? ` na operação #${failedOp}` : ""
+          }. Nenhuma alteração parcial foi aplicada ao store vivo.`,
+        }),
+        el("pre", { className: "pre-box", textContent: err.message }),
+      ]);
+    }
+  }
+
+  async function loadInvestigation(spaceId, switchTab = true) {
+    const seq = ++guards.researchSeq;
+    const signal = nextSignal("researchCtrl");
+    try {
+      const inv = await Api.investigateSpace(spaceId, { signal });
+      if (seq !== guards.researchSeq) return;
+      appState.activeInvestigation = inv;
+      appState.uiState.investigateAnchor = null;
+      if (switchTab) {
+        appState.activeTab = "research";
+      }
+      renderStage();
+    } catch (err) {
+      if (isAbortError(err) || seq !== guards.researchSeq) return;
+      showNotice(`Erro ao investigar ${spaceId}: ${err.message}`, true);
+    }
+  }
+
+  function handleNewRequestFromAnalysis(inv) {
+    const primaryIds = (inv?.primary_sources || [])
+      .map((s) => s.record_id)
+      .filter(Boolean);
+    const analyses =
+      appState.priorAnalyses && appState.priorAnalyses.length > 0
+        ? appState.priorAnalyses
+        : (appState.spaces || []).filter((s) => s.space_id && s.space_id.startsWith("an_"));
+    openRequestComposer("collective", primaryIds, analyses, inv?.space_id ? [inv.space_id] : []);
+  }
+
   async function handleIncorporateProposal(proposalId, payload) {
     try {
       const res = await Api.incorporateIngestProposal(proposalId, payload);
@@ -1170,6 +1616,7 @@
         renderInspector();
       }
       await refreshIngestProposals();
+      await Promise.all([refreshArchive(), refreshRequests()]);
       return true;
     } catch (err) {
       if (isAbortError(err)) return false;
@@ -1442,6 +1889,10 @@
         appState.ingestProposals.length > 0
       ) {
         loadIngestProposal(appState.ingestProposals[0].proposal_id, true);
+      } else if (appState.activeTab === "archive") {
+        refreshArchive();
+      } else if (appState.activeTab === "research") {
+        refreshRequests();
       } else {
         renderStage();
       }

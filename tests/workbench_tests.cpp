@@ -1,9 +1,12 @@
 #include "rrsw/http.hpp"
 #include "rrsw/ingest.hpp"
 #include "rrsw/json.hpp"
+#include "rrsw/process.hpp"
+#include "rrsw/research.hpp"
 #include "rrsw/server.hpp"
 #include "rrsw/sha256.hpp"
 #include "rrsw/upstream.hpp"
+#include "rrsw/zip.hpp"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -489,6 +492,209 @@ void test_sha256_json_and_ingest_analysis() {
     std::filesystem::remove_all(tmp_ingest);
 }
 
+std::string read_fixture(const std::filesystem::path& p) {
+    std::ifstream ifs(p, std::ios::binary);
+    require(bool(ifs), std::format("open fixture {}", p.string()));
+    return std::string((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+}
+
+std::string replace_all_str(std::string s, std::string_view from, std::string_view to) {
+    std::size_t pos = 0;
+    while ((pos = s.find(from, pos)) != std::string::npos) {
+        s.replace(pos, from.size(), to);
+        pos += to.size();
+    }
+    return s;
+}
+
+bool has_issue_code(const rrsw::json::Value& val_report, std::string_view key, std::string_view code) {
+    const auto* arr = val_report.find(key) ? val_report.find(key)->as_array() : nullptr;
+    if (!arr) return false;
+    for (const auto& item : *arr) {
+        if (item.get_string("code") == code) return true;
+    }
+    return false;
+}
+
+void test_process_zip_utf8_and_analysis_validation() {
+    // 1) run_process concurrent >128 KiB stdout + stderr without pipe deadlock
+    const auto big_proc = rrsw::process::run_process(
+        "/bin/sh",
+        {"-c", "python3 -c 'import sys; sys.stdout.write(\"O\"*150000); sys.stderr.write(\"E\"*150000)'"},
+        10000);
+    require(big_proc.has_value(), "big_proc ran");
+    require(!big_proc->timed_out && big_proc->exit_code == 0, "big_proc exited 0 without deadlock");
+    require(big_proc->stdout_text.size() == 150000 && big_proc->stderr_text.size() == 150000,
+            "big_proc captured full concurrent 150 KiB stdout & stderr");
+
+    // 2) run_process effective timeout
+    const auto t_proc = rrsw::process::run_process("/bin/sleep", {"30"}, 250);
+    require(t_proc.has_value() && t_proc->timed_out, "run_process enforces deadline timeout");
+
+    // 3) Deterministic ZIP & path traversal rejection
+    const std::vector<rrsw::zip::Entry> entries{
+        {"b.txt", "hello"},
+        {"a/manifest.json", "{\"k\":1}\n"},
+    };
+    const auto z1 = rrsw::zip::build_deterministic_zip(entries);
+    const auto z2 = rrsw::zip::build_deterministic_zip(entries);
+    require(z1.has_value() && z2.has_value() && *z1 == *z2, "deterministic zip reproducible");
+    require(z1->size() > 30 && (*z1)[0] == 'P' && (*z1)[1] == 'K', "valid PKZIP magic");
+
+    const auto z_bad1 = rrsw::zip::build_deterministic_zip({{"../evil.txt", "x"}});
+    const auto z_bad2 = rrsw::zip::build_deterministic_zip({{"/abs.txt", "x"}});
+    require(!z_bad1.has_value() && !z_bad2.has_value(), "zip rejects path traversal and absolute paths");
+
+    // 4) UTF-8 validation
+    require(rrsw::ingest::is_valid_utf8("\xEF\xBB\xBF" "ação\r\n"), "accepts UTF-8 with BOM and accents");
+    require(!rrsw::ingest::is_valid_utf8("abc\xFF" "xyz"), "rejects invalid UTF-8 byte 0xFF");
+    require(!rrsw::ingest::is_valid_utf8("abc\xC3"), "rejects truncated UTF-8 sequence");
+
+    // 5) Synthetic rrsw-analysis/0.1 validation
+    const std::filesystem::path syn_dir = std::filesystem::path(RRSW_FIXTURES_DIR) / "synthetic";
+    const std::string text_a = read_fixture(syn_dir / "relato_sintetico_a.txt");
+    const std::string text_b = read_fixture(syn_dir / "relato_sintetico_b.txt");
+    const std::string sha_a = rrsw::crypto::sha256_hex(text_a);
+    const std::string sha_b = rrsw::crypto::sha256_hex(text_b);
+    const std::string rec_a = "rec_syn_a";
+    const std::string rec_b = "rec_syn_b";
+
+    auto make_req_meta = [&](std::string_view req_id, std::string_view mode, bool inc_a, bool inc_b) {
+        rrsw::json::Array srcs;
+        auto push_src = [&](const std::string& rid, const std::string& sha, const std::string& fname) {
+            rrsw::json::Object s;
+            s.emplace("record_id", rid);
+            s.emplace("sha256", sha);
+            s.emplace("filename", fname);
+            srcs.push_back(rrsw::json::Value{std::move(s)});
+        };
+        if (inc_a) push_src(rec_a, sha_a, "relato_sintetico_a.txt");
+        if (inc_b) push_src(rec_b, sha_b, "relato_sintetico_b.txt");
+
+        rrsw::json::Object rm;
+        rm.emplace("request_id", std::string(req_id));
+        rm.emplace("mode", std::string(mode));
+        rm.emplace("sources", rrsw::json::Value{std::move(srcs)});
+        rm.emplace("manifest_sha256", std::string(64, 'a'));
+        const std::string msha = rrsw::crypto::sha256_hex(std::string(req_id) + "|" + std::string(mode));
+        rm["manifest_sha256"] = rrsw::json::Value{msha};
+        return rrsw::json::Value{std::move(rm)};
+    };
+
+    auto sub_tokens = [&](std::string s, const rrsw::json::Value& rm) {
+        s = replace_all_str(std::move(s), "{{REQ_ID}}", rm.get_string("request_id").value_or(""));
+        s = replace_all_str(std::move(s), "{{MANIFEST_SHA}}", rm.get_string("manifest_sha256").value_or(""));
+        s = replace_all_str(std::move(s), "{{RECORD_A}}", rec_a);
+        s = replace_all_str(std::move(s), "{{SHA_A}}", sha_a);
+        s = replace_all_str(std::move(s), "{{RECORD_B}}", rec_b);
+        s = replace_all_str(std::move(s), "{{SHA_B}}", sha_b);
+        return s;
+    };
+
+    const std::map<std::string, std::string> texts_all{{rec_a, text_a}, {rec_b, text_b}};
+
+    // 5a) Individual A (valid, disambiguated 2nd occurrence)
+    const auto rm_a = make_req_meta("req-syn-a", "individual", true, false);
+    const std::string raw_a = sub_tokens(read_fixture(syn_dir / "analise_individual_a.json"), rm_a);
+    const auto val_a = rrsw::research::validate_analysis_response(raw_a, rm_a, texts_all);
+    require(val_a.get_bool("valid") == true, "synthetic analise_individual_a validates cleanly");
+
+    // 5b) Individual B without Eureka/findings (valid with findings: [])
+    const auto rm_b = make_req_meta("req-syn-b", "individual", false, true);
+    const std::string raw_b = sub_tokens(read_fixture(syn_dir / "analise_individual_b_sem_eureka.json"), rm_b);
+    const auto val_b = rrsw::research::validate_analysis_response(raw_b, rm_b, texts_all);
+    require(val_b.get_bool("valid") == true, "synthetic analise_individual_b_sem_eureka validates cleanly");
+
+    // 5c) Collective A+B (valid with cyclic domain relations)
+    const auto rm_ab = make_req_meta("req-syn-ab", "collective", true, true);
+    const std::string raw_ab = sub_tokens(read_fixture(syn_dir / "analise_coletiva_ab.json"), rm_ab);
+    const auto val_ab = rrsw::research::validate_analysis_response(raw_ab, rm_ab, texts_all);
+    require(val_ab.get_bool("valid") == true, "synthetic analise_coletiva_ab (with domain cycle) validates cleanly");
+
+    // 5d) Negative cases
+    require(has_issue_code(rrsw::research::validate_analysis_response("{bad", rm_a, texts_all), "errors", "INVALID_JSON"),
+            "invalid json rejected");
+
+    const std::string raw_foreign = replace_all_str(raw_a, rec_a, "foreign_rec");
+    require(has_issue_code(rrsw::research::validate_analysis_response(raw_foreign, rm_a, texts_all),
+                           "errors", "FOREIGN_SOURCE"),
+            "foreign source rejected");
+
+    const std::string raw_bad_hash = replace_all_str(raw_a, sha_a, std::string(64, '0'));
+    require(has_issue_code(rrsw::research::validate_analysis_response(raw_bad_hash, rm_a, texts_all),
+                           "errors", "SOURCE_HASH_MISMATCH"),
+            "source hash mismatch rejected");
+
+    const std::string raw_unresolved =
+        replace_all_str(raw_a, "Em 2018 a pastagem estava degradada", "Em 2018 a pastagem NAO EXISTE NO TEXTO");
+    require(has_issue_code(rrsw::research::validate_analysis_response(raw_unresolved, rm_a, texts_all),
+                           "errors", "UNRESOLVED_QUOTE"),
+            "tampered quote rejected as UNRESOLVED_QUOTE");
+
+    // Ambiguous repeated quote without occurrence or context
+    const std::string raw_ambig = replace_all_str(
+        raw_a,
+        "\"quote\": \"mudou o manejo\",\n          \"occurrence\": 2,\n          \"context_before\": \"2020 a gente \",\n          \"context_after\": \" também no talhão alto\"",
+        "\"quote\": \"mudou o manejo\"");
+    require(has_issue_code(rrsw::research::validate_analysis_response(raw_ambig, rm_a, texts_all),
+                           "errors", "AMBIGUOUS_QUOTE_OFFSET"),
+            "ambiguous repeated quote rejected");
+
+    // Self-authorized
+    const std::string raw_self_auth =
+        replace_all_str(raw_a, "\"mode\": \"individual\",", "\"mode\": \"individual\", \"authorized_by\": \"LLM\",");
+    require(has_issue_code(rrsw::research::validate_analysis_response(raw_self_auth, rm_a, texts_all),
+                           "errors", "UNAUTHORIZED_SELF_APPROVAL"),
+            "self authorized_by rejected");
+
+    // Anti-loop limit exceeded
+    rrsw::research::ValidationLimits tight_limits;
+    tight_limits.max_assertions = 1;
+    require(has_issue_code(rrsw::research::validate_analysis_response(raw_a, rm_a, texts_all, tight_limits),
+                           "errors", "TOO_MANY_ASSERTIONS"),
+            "anti-loop assertion cap enforced");
+
+    // Duplicate ID, exact duplicate assertion, operational self-cycle, semantic repetition warning
+    auto doc_ab = *rrsw::json::parse(raw_ab);
+    auto* ab_obj = doc_ab.as_object_mut();
+    auto* asserts_arr = (*ab_obj)["assertions"].as_array_mut();
+    auto dup_a = (*asserts_arr)[0];
+    (*dup_a.as_object_mut())["id"] = rrsw::json::Value{"ab_dup_id"};
+    asserts_arr->push_back(dup_a);  // exact duplicate content with new id
+    auto near_dup = (*asserts_arr)[0];
+    (*near_dup.as_object_mut())["id"] = rrsw::json::Value{"ab_near_dup"};
+    (*near_dup.as_object_mut())["content"] = rrsw::json::Value{
+        "Divergência temporal entre A e B quanto ao início da transformação no Vale Verde: Joana situa em 2018 enquanto Marcos situa mudança em 2019 com rolo-faca."};
+    asserts_arr->push_back(near_dup);
+    auto* find_arr = (*ab_obj)["findings"].as_array_mut();
+    (*(*find_arr)[0].as_object_mut())["assertion_ids"].as_array_mut()->push_back(
+        rrsw::json::Value{"find_ab_convergencia_cobertura"});
+    const auto val_loop =
+        rrsw::research::validate_analysis_response(rrsw::json::dump(doc_ab, false), rm_ab, texts_all);
+    require(has_issue_code(val_loop, "errors", "EXACT_DUPLICATE_ASSERTION"), "exact duplicate assertion rejected");
+    require(has_issue_code(val_loop, "errors", "OPERATIONAL_CYCLE"), "operational cycle on finding rejected");
+    require(has_issue_code(val_loop, "warnings", "SEMANTIC_REPETITION_WARNING"),
+            "near-duplicate assertion emits semantic repetition warning");
+
+    // Duplicate ID check
+    auto doc_dup_id = *rrsw::json::parse(raw_a);
+    auto* a_asserts = (*doc_dup_id.as_object_mut())["assertions"].as_array_mut();
+    a_asserts->push_back((*a_asserts)[0]);
+    require(has_issue_code(
+                rrsw::research::validate_analysis_response(rrsw::json::dump(doc_dup_id, false), rm_a, texts_all),
+                "errors", "DUPLICATE_ID"),
+            "duplicate ID rejected");
+
+    // 6) Ingest analyze_proposal with compose_spaces contract shape
+    const std::string compose_prop = R"([
+      {"contract":"rrsk/0.1","op":"create_space","params":{"space_id":"s1","provenance":{"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}},
+      {"contract":"rrsk/0.1","op":"create_space","params":{"space_id":"s2","provenance":{"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}},
+      {"contract":"rrsk/0.1","op":"compose_spaces","params":{"new_space_id":"s_comp","constituent_state_ids":["s1_st0","s2_st0"],"provenance":{"method":"m","elaborated_by":"a","timestamp":"2026-12-02"}}}
+    ])";
+    const auto comp_analysis = rrsw::ingest::analyze_proposal(compose_prop);
+    require(comp_analysis.get_bool("conforming") == true, "compose_spaces proposal accepted cleanly");
+}
+
 }  // namespace
 
 int main() {
@@ -497,6 +703,7 @@ int main() {
     test_router_modes_upstream_probe_and_security();
     test_tcp_loopback_concurrency_and_body_limit();
     test_sha256_json_and_ingest_analysis();
+    test_process_zip_utf8_and_analysis_validation();
     std::cout << "All rrsw_tests passed.\n";
     return 0;
 }

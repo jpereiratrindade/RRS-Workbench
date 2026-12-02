@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/jpereiratrindade/RRS-Workbench/blob/main/docs/schemas/rrsw-analysis-0.1.schema.json",
+  "title": "RRS-Workbench External Analysis Response (rrsw-analysis/0.1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "protocol",
+    "request_id",
+    "response_id",
+    "manifest_sha256",
+    "mode",
+    "elaborator",
+    "sources",
+    "coverage",
+    "assertions",
+    "findings",
+    "open_questions",
+    "limitations"
+  ],
+  "properties": {
+    "protocol": { "const": "rrsw-analysis/0.1" },
+    "request_id": { "type": "string", "minLength": 1, "maxLength": 96 },
+    "response_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "manifest_sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "mode": { "enum": ["individual", "collective"] },
+    "authorized_by": {
+      "type": "string",
+      "maxLength": 0,
+      "description": "Must be absent or empty; external elaborators cannot self-authorize."
+    },
+    "elaborator": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "model": { "type": "string" }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["record_id", "sha256"],
+        "properties": {
+          "record_id": { "type": "string", "minLength": 1 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        }
+      }
+    },
+    "coverage": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["record_id", "status"],
+        "properties": {
+          "record_id": { "type": "string", "minLength": 1 },
+          "status": { "enum": ["analyzed", "partial", "not_analyzed"] },
+          "reason": { "type": "string" }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": { "status": { "enum": ["partial", "not_analyzed"] } }
+            },
+            "then": {
+              "required": ["reason"],
+              "properties": { "reason": { "type": "string", "minLength": 1 } }
+            }
+          }
+        ]
+      }
+    },
+    "prior_analyses_used": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "assertions": {
+      "type": "array",
+      "maxItems": 300,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "content", "epistemic_class", "evidences"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "kind": {
+            "enum": [
+              "entity",
+              "event",
+              "condition",
+              "observed_state",
+              "decision",
+              "practice",
+              "technology",
+              "process",
+              "relation",
+              "divergence",
+              "temporality"
+            ]
+          },
+          "content": { "type": "string", "minLength": 1 },
+          "epistemic_class": {
+            "enum": [
+              "explicit_report",
+              "narrator_perception",
+              "analytical_inference",
+              "hypothesis",
+              "divergence"
+            ]
+          },
+          "subjects": { "type": "array", "items": { "type": "string" } },
+          "objects": { "type": "array", "items": { "type": "string" } },
+          "temporality": { "type": "string" },
+          "notes": { "type": "string" },
+          "evidences": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": { "$ref": "#/$defs/evidence" }
+          }
+        }
+      }
+    },
+    "relations": {
+      "type": "array",
+      "maxItems": 600,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "source_id", "target_id", "origin", "evidences"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "kind": { "type": "string", "minLength": 1 },
+          "source_id": { "type": "string", "minLength": 1 },
+          "target_id": { "type": "string", "minLength": 1 },
+          "origin": { "enum": ["explicit", "inferred"] },
+          "notes": { "type": "string" },
+          "evidences": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": { "$ref": "#/$defs/evidence" }
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "kind", "assertion_ids"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "title": { "type": "string", "minLength": 1 },
+          "kind": { "enum": ["transformation", "eureka", "actr_candidate", "hypothesis"] },
+          "antecedent_state": { "type": "string" },
+          "process": { "type": "string" },
+          "resulting_state": { "type": "string" },
+          "conditions": { "type": "string" },
+          "triggers": { "type": "string" },
+          "mechanisms": { "type": "string" },
+          "alternative_explanations": { "type": "string" },
+          "support_summary": { "type": "string" },
+          "gaps": { "type": "string" },
+          "assertion_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "evidences": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/$defs/evidence" }
+          }
+        }
+      }
+    },
+    "open_questions": {
+      "type": "array",
+      "maxItems": 150,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "question"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "question": { "type": "string", "minLength": 1 },
+          "rationale": { "type": "string" },
+          "related_ids": { "type": "array", "items": { "type": "string" } },
+          "evidences": {
+            "type": "array",
+            "maxItems": 32,
+            "items": { "$ref": "#/$defs/evidence" }
+          }
+        }
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+          "description": { "type": "string", "minLength": 1 },
+          "scope": { "type": "string" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["record_id", "sha256", "quote"],
+      "properties": {
+        "record_id": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "quote": { "type": "string", "minLength": 1 },
+        "occurrence": { "type": "integer", "minimum": 1 },
+        "context_before": { "type": "string" },
+        "context_after": { "type": "string" }
+      }
+    }
+  }
+}

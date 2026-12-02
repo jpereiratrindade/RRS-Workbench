@@ -2,6 +2,7 @@
 
 #include "rrsw/http.hpp"
 #include "rrsw/ingest.hpp"
+#include "rrsw/research.hpp"
 #include "rrsw/upstream.hpp"
 
 #include <atomic>
@@ -41,12 +42,15 @@ private:
     [[nodiscard]] http::HttpResponse handle_upstream_update(const http::HttpRequest& req);
     [[nodiscard]] http::HttpResponse handle_ingest_route(
         const http::HttpRequest& req, std::string_view path);
+    [[nodiscard]] http::HttpResponse handle_research_route(
+        const http::HttpRequest& req, std::string_view path);
     [[nodiscard]] http::HttpResponse handle_api_proxy(const http::HttpRequest& req);
     [[nodiscard]] http::HttpResponse handle_static(const http::HttpRequest& req) const;
 
     ServerConfig config_;
     std::shared_ptr<upstream::UpstreamClient> upstream_client_;
     ingest::ProposalStore proposal_store_;
+    research::ResearchStore research_store_;
     mutable std::mutex mu_;
 };
 

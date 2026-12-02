@@ -9,6 +9,7 @@
       Boolean(
         payload.invariants ||
           payload.replay ||
+          payload.validation ||
           (payload.error && payload.error.code === "INVARIANT_VIOLATION")
       )
     );
@@ -154,6 +155,79 @@
           body: JSON.stringify(payload),
         }
       );
+    },
+    listTranscripts(opts = {}) {
+      return requestJson("/workbench/transcripts", opts);
+    },
+    getTranscript(recordId, opts = {}) {
+      return requestJson(`/workbench/transcripts/${encodeURIComponent(recordId)}`, opts);
+    },
+    registerTranscript(payload, opts = {}) {
+      return requestJson("/workbench/transcripts", {
+        ...opts,
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        body: JSON.stringify(payload),
+      });
+    },
+    listRequests(opts = {}) {
+      return requestJson("/workbench/requests", opts);
+    },
+    getRequest(requestId, opts = {}) {
+      return requestJson(`/workbench/requests/${encodeURIComponent(requestId)}`, opts);
+    },
+    createRequest(payload, opts = {}) {
+      return requestJson("/workbench/requests", {
+        ...opts,
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        body: JSON.stringify(payload),
+      });
+    },
+    exportRequestUrl(requestId) {
+      return `/workbench/requests/${encodeURIComponent(requestId)}/export`;
+    },
+    cancelRequest(requestId, reason = "", opts = {}) {
+      return requestJson(`/workbench/requests/${encodeURIComponent(requestId)}/cancel`, {
+        ...opts,
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        body: JSON.stringify({ reason }),
+      });
+    },
+    submitRequestResponse(requestId, payload, opts = {}) {
+      return requestJson(`/workbench/requests/${encodeURIComponent(requestId)}/responses`, {
+        ...opts,
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        body: JSON.stringify(payload),
+        allowStructuredStatus: [422],
+      });
+    },
+    rejectRequestResponse(requestId, responseId, reason = "", opts = {}) {
+      return requestJson(
+        `/workbench/requests/${encodeURIComponent(requestId)}/responses/${encodeURIComponent(responseId)}/reject`,
+        {
+          ...opts,
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+          body: JSON.stringify({ reason }),
+        }
+      );
+    },
+    incorporateRequestResponse(requestId, responseId, payload, opts = {}) {
+      return requestJson(
+        `/workbench/requests/${encodeURIComponent(requestId)}/responses/${encodeURIComponent(responseId)}/incorporate`,
+        {
+          ...opts,
+          method: "POST",
+          headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+          body: JSON.stringify(payload),
+        }
+      );
+    },
+    investigateSpace(spaceId, opts = {}) {
+      return requestJson(`/workbench/investigate/${encodeURIComponent(spaceId)}`, opts);
     },
   };
 })();

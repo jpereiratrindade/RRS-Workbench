@@ -141,6 +141,7 @@ function createFakeEnv(fetchImpl) {
     setAttribute(k, v) {
       this.attributes.set(k, String(v));
       if (k === "id") byId.set(String(v), this);
+      if (k === "value") this.value = String(v);
     }
     getAttribute(k) {
       return this.attributes.get(k) ?? null;
@@ -262,7 +263,7 @@ function createFakeEnv(fetchImpl) {
   makeEl("div", "state-counters");
   makeEl("div", "constituents-bar");
   makeEl("div", "constituents-pills");
-  for (const tab of ["network", "matrix", "descriptors", "trajectory", "compare", "ingest"]) {
+  for (const tab of ["network", "matrix", "descriptors", "trajectory", "compare", "ingest", "archive", "research"]) {
     const b = doc.createElement("button");
     b.className = "tab-btn";
     b.dataset.tab = tab;
@@ -866,4 +867,298 @@ test("ingest tab renders empty store, inspects proposal provenance with UTF-8 hi
     confirm: true,
   });
   assert.equal(byId.get("active-space-label").textContent, "rrsw_experimento_ingestao_001");
+});
+
+test("archive tab displays transcripts, reads UTF-8 bytes, and freezes a new analysis request", async () => {
+  const txtA = "Relato Sintético A: Em 2018 a pastagem estava degradada.";
+  const shaA = "a".repeat(64);
+  let createdReqPayload = null;
+  let requestsList = [];
+
+  const fetchImpl = async (url, opts = {}) => {
+    if (url === "/workbench/info") {
+      return jsonResp(200, {
+        ok: true,
+        version: "0.1.0",
+        mode: "read+ingest",
+        allow_ingest: true,
+        ingest_ready: true,
+        upstream_url: "http://127.0.0.1:8099",
+      });
+    }
+    if (url === "/api/health") return jsonResp(200, { contract: "rrsk/0.1", ok: true });
+    if (url === "/api/v0.1/spaces") {
+      return jsonResp(200, { ok: true, result: { spaces: [] } });
+    }
+    if (url === "/workbench/ingest/proposals") {
+      return jsonResp(200, { ok: true, proposals: [] });
+    }
+    if (url === "/workbench/transcripts") {
+      return jsonResp(200, {
+        ok: true,
+        transcripts: [
+          {
+            record_id: "tr-syn-a",
+            space_id: "tr_tr-syn-a",
+            state_id: "tr_tr-syn-a@r1",
+            original_filename: "relato_sintetico_a.txt",
+            sha256: shaA,
+            size_bytes: Buffer.byteLength(txtA, "utf8"),
+            registered_by: "Pesquisador UI",
+            usage_authorization: "authorized_for_analysis",
+            analysis_count: 0,
+            analyses: [],
+          },
+        ],
+        analyses: [],
+      });
+    }
+    if (url === "/workbench/transcripts/tr-syn-a") {
+      return jsonResp(200, {
+        ok: true,
+        transcript: {
+          record_id: "tr-syn-a",
+          space_id: "tr_tr-syn-a",
+          state_id: "tr_tr-syn-a@r1",
+          original_filename: "relato_sintetico_a.txt",
+          sha256: shaA,
+          size_bytes: Buffer.byteLength(txtA, "utf8"),
+          registered_by: "Pesquisador UI",
+          usage_authorization: "authorized_for_analysis",
+        },
+        text_utf8: txtA,
+        linked_analyses: [],
+      });
+    }
+    if (url === "/workbench/requests" && (!opts.method || opts.method === "GET")) {
+      return jsonResp(200, { ok: true, requests: requestsList });
+    }
+    if (url === "/workbench/requests" && opts.method === "POST") {
+      createdReqPayload = JSON.parse(opts.body);
+      const reqObj = {
+        request_id: "req-ui-001",
+        mode: createdReqPayload.mode,
+        status: "prepared",
+        objective: createdReqPayload.objective,
+        questions: createdReqPayload.questions,
+        requested_by: createdReqPayload.requested_by,
+        manifest_sha256: "b".repeat(64),
+        sources: [{ record_id: "tr-syn-a", sha256: shaA, original_filename: "relato_sintetico_a.txt" }],
+        prior_analyses: [],
+      };
+      requestsList = [reqObj];
+      return jsonResp(201, { ok: true, request: reqObj });
+    }
+    if (url === "/workbench/requests/req-ui-001") {
+      return jsonResp(200, { ok: true, request: requestsList[0], responses: [], manifest: {} });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const { doc, byId } = createFakeEnv(fetchImpl);
+  await flushMicrotasks();
+
+  const archiveTab = doc.querySelectorAll(".tab-btn").find((b) => b.dataset.tab === "archive");
+  archiveTab.click();
+  await flushMicrotasks();
+
+  assert.match(byId.get("main-stage").textContent, /relato_sintetico_a\.txt/);
+
+  // Click "Analisar acervo" button to open composer modal
+  const analyzeAllBtn = byId
+    .get("main-stage")
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "Analisar acervo");
+  assert.ok(analyzeAllBtn);
+  analyzeAllBtn.click();
+  assert.equal(byId.get("modal").open, true);
+
+  const freezeBtn = byId
+    .get("modal-body")
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "Congelar solicitação");
+  assert.ok(freezeBtn);
+  freezeBtn.click();
+  await flushMicrotasks();
+
+  assert.equal(createdReqPayload.mode, "collective");
+  assert.deepEqual(createdReqPayload.record_ids, ["tr-syn-a"]);
+  assert.match(byId.get("main-stage").textContent, /req-ui-001/);
+});
+
+test("research tab handles validation errors, authorization, investigation anchors, and follow-up request", async () => {
+  const srcText = "Em 2018 a pastagem estava degradada e a água escorria rápido.";
+  const quote = "pastagem estava degradada";
+  const quoteStart = Buffer.from("Em 2018 a ").length;
+  const quoteEnd = quoteStart + Buffer.from(quote).length;
+
+  let incorporated = false;
+  let incPayload = null;
+
+  const reqObj = {
+    request_id: "req-res-001",
+    mode: "individual",
+    status: "ready_for_review",
+    objective: "Investigar degradação",
+    questions: ["O que ocorreu em 2018?"],
+    requested_by: "Pesquisador",
+    manifest_sha256: "c".repeat(64),
+    sources: [{ record_id: "tr-syn-a", sha256: "a".repeat(64), original_filename: "relato_a.txt" }],
+    prior_analyses: [],
+    history: [],
+  };
+
+  const respDetail = {
+    response_id: "resp-res-001",
+    request_id: "req-res-001",
+    filename: "analise_a.json",
+    original_sha256: "d".repeat(64),
+    valid: true,
+    status: "ready_for_review",
+    validation: {
+      valid: true,
+      errors: [],
+      warnings: [{ code: "PARTIAL_CONTEXT", path: "$", message: "Aviso experimental" }],
+      resolved_analysis: {
+        elaborator: { name: "SinteticoAgent", model: "ext" },
+        coverage: [{ record_id: "tr-syn-a", status: "analyzed" }],
+        assertions: [{ id: "a1", content: "Pastagem degradada em 2018", epistemic_class: "explicit_report" }],
+        findings: [],
+        open_questions: [],
+        limitations: [],
+      },
+    },
+  };
+
+  const invPayload = {
+    ok: true,
+    space_id: "an_deadbeef01",
+    state_id: "an_deadbeef01@r5",
+    constituent_states: ["tr_tr-syn-a@r1"],
+    primary_sources: [
+      { record_id: "tr-syn-a", original_filename: "relato_a.txt", sha256: "a".repeat(64), text_utf8: srcText },
+    ],
+    assertions: [
+      {
+        id: "an_a1",
+        local_id: "a1",
+        kind: "observed_state",
+        epistemic_class: "explicit_report",
+        content: "Pastagem degradada em 2018",
+        temporality: "2018",
+        source_record_ids: ["tr-syn-a"],
+        anchors: [
+          {
+            descriptor_id: "ev_1",
+            record_id: "tr-syn-a",
+            quote,
+            utf8_byte_start: String(quoteStart),
+            utf8_byte_end_exclusive: String(quoteEnd),
+            occurrence: "1",
+          },
+        ],
+      },
+    ],
+    findings: [],
+    open_questions: [],
+    limitations: [],
+    divergences: [],
+    convergences: [],
+  };
+
+  const fetchImpl = async (url, opts = {}) => {
+    if (url === "/workbench/info") {
+      return jsonResp(200, {
+        ok: true,
+        version: "0.1.0",
+        mode: "read+ingest",
+        allow_ingest: true,
+        ingest_ready: true,
+        upstream_url: "http://127.0.0.1:8099",
+      });
+    }
+    if (url === "/api/health") return jsonResp(200, { contract: "rrsk/0.1", ok: true });
+    if (url === "/api/v0.1/spaces") {
+      return jsonResp(200, {
+        ok: true,
+        result: { spaces: incorporated ? [{ space_id: "an_deadbeef01", head_state_id: "an_deadbeef01@r5", revisions: 6 }] : [] },
+      });
+    }
+    if (url === "/workbench/ingest/proposals") return jsonResp(200, { ok: true, proposals: [] });
+    if (url === "/workbench/transcripts") {
+      return jsonResp(200, {
+        ok: true,
+        transcripts: [{ record_id: "tr-syn-a", original_filename: "relato_a.txt", sha256: "a".repeat(64), usage_authorization: "authorized_for_analysis" }],
+        analyses: incorporated ? [{ space_id: "an_deadbeef01", head_state_id: "an_deadbeef01@r5" }] : [],
+      });
+    }
+    if (url === "/workbench/requests") {
+      return jsonResp(200, { ok: true, requests: [{ ...reqObj, status: incorporated ? "incorporated" : "ready_for_review", incorporated_space_id: incorporated ? "an_deadbeef01" : "" }] });
+    }
+    if (url === "/workbench/requests/req-res-001") {
+      return jsonResp(200, {
+        ok: true,
+        request: { ...reqObj, status: incorporated ? "incorporated" : "ready_for_review", incorporated_space_id: incorporated ? "an_deadbeef01" : "" },
+        responses: [respDetail],
+        manifest: {},
+      });
+    }
+    if (url === "/workbench/requests/req-res-001/responses/resp-res-001/incorporate" && opts.method === "POST") {
+      incPayload = JSON.parse(opts.body);
+      incorporated = true;
+      return jsonResp(200, {
+        ok: true,
+        incorporated_space_id: "an_deadbeef01",
+        head_state_id: "an_deadbeef01@r5",
+        applied_transitions: 6,
+      });
+    }
+    if (url === "/workbench/investigate/an_deadbeef01") {
+      return jsonResp(200, invPayload);
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const { doc, byId } = createFakeEnv(fetchImpl);
+  await flushMicrotasks();
+
+  const resTab = doc.querySelectorAll(".tab-btn").find((b) => b.dataset.tab === "research");
+  resTab.click();
+  await flushMicrotasks();
+
+  assert.match(byId.get("main-stage").textContent, /resp-res-001/);
+  assert.match(byId.get("main-stage").textContent, /PARTIAL_CONTEXT/);
+
+  // Authorize & constitute
+  const form = byId.get("main-stage").querySelectorAll("form")[0];
+  const inputs = form.querySelectorAll("input");
+  inputs[0].value = "Pesquisador Revisor";
+  inputs[2].checked = true;
+  form.dispatch("submit");
+  await flushMicrotasks();
+
+  assert.deepEqual(incPayload, {
+    authorized_by: "Pesquisador Revisor",
+    authorization_note: "",
+    confirm: true,
+  });
+  assert.match(byId.get("main-stage").textContent, /Investigação constituída: an_deadbeef01/);
+
+  // Click evidence anchor chip -> highlights exact quote in <mark>
+  const anchorBtn = byId.get("main-stage").querySelectorAll(".anchor-chip").find((b) => b.textContent.includes("⚓"));
+  assert.ok(anchorBtn);
+  anchorBtn.click();
+  const marks = byId.get("main-stage").querySelectorAll("mark");
+  assert.equal(marks.length, 1);
+  assert.equal(marks[0].textContent, quote);
+
+  // Click "Nova investigação a partir desta" -> opens modal pre-selecting an_deadbeef01
+  const newBtn = byId
+    .get("main-stage")
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "Nova investigação a partir desta");
+  assert.ok(newBtn);
+  newBtn.click();
+  assert.equal(byId.get("modal").open, true);
+  assert.match(byId.get("modal-body").textContent, /an_deadbeef01/);
 });

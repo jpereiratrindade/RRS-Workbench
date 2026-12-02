@@ -7,6 +7,7 @@ Ambiente experimental de exploração, visualização e articulação de espaço
 Documentação fundadora e notas arquiteturais:
 - [docs/documento-fundador.md](docs/documento-fundador.md)
 - [docs/arquitetura-experimental.md](docs/arquitetura-experimental.md)
+- [docs/contrato-rrsw-analysis-0.1.md](docs/contrato-rrsw-analysis-0.1.md) (protocolo de análise externa `rrsw-analysis/0.1` + [JSON Schema](docs/schemas/rrsw-analysis-0.1.schema.json))
 
 ## Pré-requisitos
 
@@ -76,6 +77,11 @@ Para habilitar importação portátil de `SpaceBundle` (`read+import`), adicione
 
 - **Propostas de Constituição (Ingestão Externa — aba `Ingestão`):** recebem arquivos JSON com sequências de operações nativas `rrsk/0.1` elaboradas externamente (a partir de relatos previamente transcritos), preservam o arquivo `original.json` byte a byte com SHA-256, verificam conformidade estrutural e recortes UTF-8, expõem a materialidade e fundamentações para inspeção e exigem autorização explícita (`authorized_by`) antes da incorporação atômica em dois estágios (`rrsk exec` em staging isolado + `POST /v0.1/bundles/import` no `RRS-K` vivo).
 - **Portabilidade (`SpaceBundle`):** exporta e importa espaços já constituídos e selados criptograficamente por outra instância `RRS-K`.
+- **Acervo Primário, Solicitações e Investigação (Diretriz `RRS-DIR-INGEST-001` — abas `Acervo` e `Investigações`):**
+  - **`Acervo` (`POST /workbench/transcripts`):** preserva transcrições `.txt` UTF-8 originais como materialidades em espaços `tr_<record_id>` do `RRS-K` (sem endosso factual, com detecção de duplicata por SHA-256 e controle `restricted_no_external`).
+  - **Solicitações Congeladas e Pacotes ZIP (`POST /workbench/requests`, `GET /workbench/requests/{id}/export`):** geram pacotes determinísticos (`RRS_REQUEST_<id>.zip` com `manifest.json`, `INSTRUCOES_ANALISE.md`, `transcricoes/*.txt` e eventuais `analises_anteriores/*.json`) imunes a edições posteriores do acervo.
+  - **Validação `rrsw-analysis/0.1` e Proteção contra Loops/Degeneração (`POST /workbench/requests/{id}/responses`):** verifica hashes do manifesto e fontes, offsets exatos em bytes UTF-8 (rejeitando citações ambíguas sem `occurrence`/contexto), bloqueio de auto-aprovação, limites estruturais (`ValidationLimits`), repetição exata (`EXACT_DUPLICATE_ASSERTION`), ciclos operacionais (`OPERATIONAL_CYCLE`, preservando ciclos legítimos do domínio em `relations`) e alertas de repetição semântica. Limites padrão sugeridos para futuros controladores LLM externos: `4096` tokens por chamada, `120s` de timeout, `2` tentativas e encerramento após `2` lotes sem ganho informacional.
+  - **Constituição Atômica e Consulta Investigativa (`incorporate`, `GET /workbench/investigate/{space_id}`):** compila deterministicamente para `env_<tag>` + `compose_spaces` em `an_<tag>` com âncoras `evidence_anchor` via `rrsk exec` isolado + `bundles/import` e recupera afirmações, achados ACTR/Eureka, divergências e questões em aberto com citações clicáveis no texto integral.
 
 ## Garantias de Segurança e Contrato
 

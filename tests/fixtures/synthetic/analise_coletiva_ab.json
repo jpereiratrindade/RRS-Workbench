@@ -1,0 +1,134 @@
+{
+  "protocol": "rrsw-analysis/0.1",
+  "request_id": "{{REQ_ID}}",
+  "response_id": "resp-col-ab-001",
+  "manifest_sha256": "{{MANIFEST_SHA}}",
+  "mode": "collective",
+  "elaborator": {
+    "name": "SinteticoTestAgent",
+    "model": "fixture-template"
+  },
+  "sources": [
+    {
+      "record_id": "{{RECORD_A}}",
+      "sha256": "{{SHA_A}}"
+    },
+    {
+      "record_id": "{{RECORD_B}}",
+      "sha256": "{{SHA_B}}"
+    }
+  ],
+  "coverage": [
+    {
+      "record_id": "{{RECORD_A}}",
+      "status": "analyzed"
+    },
+    {
+      "record_id": "{{RECORD_B}}",
+      "status": "analyzed"
+    }
+  ],
+  "assertions": [
+    {
+      "id": "ab_divergencia_cronologica",
+      "kind": "divergence",
+      "content": "Divergência temporal entre A e B quanto ao início da transformação no Vale Verde: Joana situa em 2018 enquanto Marcos situa a mudança forte em 2019 com rolo-faca.",
+      "epistemic_class": "divergence",
+      "subjects": ["joana_narradora", "marcos_narrador"],
+      "objects": ["vale_verde"],
+      "temporality": "2018 vs 2019",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "A gente mudou o manejo quando começou a trabalhar com cobertura verde e curvas de nível."
+        },
+        {
+          "record_id": "{{RECORD_B}}",
+          "sha256": "{{SHA_B}}",
+          "quote": "lá no Vale Verde a mudança forte veio só em 2019, quando compraram o rolo-faca, e não em 2018 como o pessoal comenta."
+        }
+      ]
+    },
+    {
+      "id": "ab_cobertura_solo_microbacia",
+      "kind": "process",
+      "content": "Ambas as propriedades adotaram práticas de cobertura e redução de revolvimento do solo, embora com tecnologias distintas e lacunas de medição.",
+      "epistemic_class": "analytical_inference",
+      "subjects": ["vale_verde", "serra_clara"],
+      "objects": ["cobertura_solo"],
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "mudou o manejo",
+          "occurrence": 2,
+          "context_before": "2020 a gente "
+        },
+        {
+          "record_id": "{{RECORD_B}}",
+          "sha256": "{{SHA_B}}",
+          "quote": "adotou plantio direto em parte da área, aumentou a matéria orgânica aparente"
+        }
+      ]
+    }
+  ],
+  "relations": [
+    {
+      "id": "rel_ab_ciclo_ida",
+      "kind": "contextualizes",
+      "source_id": "ab_divergencia_cronologica",
+      "target_id": "ab_cobertura_solo_microbacia",
+      "origin": "inferred",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_A}}",
+          "sha256": "{{SHA_A}}",
+          "quote": "A gente mudou o manejo quando começou a trabalhar com cobertura verde e curvas de nível."
+        }
+      ]
+    },
+    {
+      "id": "rel_ab_ciclo_volta",
+      "kind": "refines_timeline_of",
+      "source_id": "ab_cobertura_solo_microbacia",
+      "target_id": "ab_divergencia_cronologica",
+      "origin": "inferred",
+      "evidences": [
+        {
+          "record_id": "{{RECORD_B}}",
+          "sha256": "{{SHA_B}}",
+          "quote": "compraram o rolo-faca, e não em 2018"
+        }
+      ]
+    }
+  ],
+  "findings": [
+    {
+      "id": "find_ab_convergencia_cobertura",
+      "title": "Convergência parcial de manejo conservacionista com discordância cronológica e ausência de medição",
+      "kind": "transformation",
+      "antecedent_state": "Manejo convencional com degradação relatada em A e adoção parcial sem histórico laboratorial em B.",
+      "process": "Transição multi-ano (2018-2020) envolvendo curvas de nível, palhada, rolo-faca e plantio direto parcial.",
+      "resulting_state": "Percepção de maior retenção hídrica em A e matéria orgânica aparente em B, com variação de rendimento.",
+      "gaps": "Ausência de análise laboratorial em B, ausência de pluviometria isolada em A e divergência 2018/2019 não resolvida.",
+      "alternative_explanations": "Início gradual em 2018 (curvas de nível) seguido de intensificação mecânica em 2019 (rolo-faca).",
+      "assertion_ids": ["ab_divergencia_cronologica", "ab_cobertura_solo_microbacia"]
+    }
+  ],
+  "open_questions": [
+    {
+      "id": "oq_ab_nota_fiscal_rolo_faca",
+      "question": "A compra do rolo-faca em 2019 correspondeu a uma segunda etapa após curvas de nível de 2018?",
+      "rationale": "Resolveria a divergência entre A (2018) e B (2019) sem descartar nenhum relato.",
+      "related_ids": ["ab_divergencia_cronologica"]
+    }
+  ],
+  "limitations": [
+    {
+      "id": "lim_ab_comparativo",
+      "description": "Comparação entre duas entrevistas curtas sintéticas sem documentos fiscais ou medições de campo.",
+      "scope": "collective"
+    }
+  ]
+}

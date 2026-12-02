@@ -220,6 +220,9 @@ WorkbenchRouter::WorkbenchRouter(
       upstream_client_(std::move(upstream_client)),
       proposal_store_(config_.ingest_dir.empty()
                           ? (std::filesystem::temp_directory_path() / "rrsw-ingest")
+                          : config_.ingest_dir),
+      research_store_(config_.ingest_dir.empty()
+                          ? (std::filesystem::temp_directory_path() / "rrsw-ingest")
                           : config_.ingest_dir) {}
 
 http::ParsedUrl WorkbenchRouter::current_upstream() const {
@@ -414,6 +417,149 @@ http::HttpResponse WorkbenchRouter::handle_ingest_route(
     return http::json_error_response(404, "Not Found", "NOT_FOUND", "Ingest endpoint not found");
 }
 
+http::HttpResponse WorkbenchRouter::handle_research_route(
+    const http::HttpRequest& req, std::string_view path) {
+    auto require_json_ct = [&]() -> std::optional<http::HttpResponse> {
+        const auto ct_it = req.headers.find("content-type");
+        if (ct_it == req.headers.end() || !is_json_content_type(ct_it->second)) {
+            return http::json_error_response(
+                415, "Unsupported Media Type", "UNSUPPORTED_MEDIA_TYPE", "Content-Type must be application/json");
+        }
+        return std::nullopt;
+    };
+    auto require_ingest_enabled = [&]() -> std::optional<http::HttpResponse> {
+        if (!config_.allow_ingest && !config_.allow_mutations) {
+            return http::json_error_response(
+                405,
+                "Method Not Allowed",
+                "INGEST_DISABLED",
+                "Kernel constitution is disabled (restart rrsw with --allow-ingest or --allow-mutations)");
+        }
+        return std::nullopt;
+    };
+
+    if (path == "/workbench/transcripts") {
+        if (req.method == "GET") {
+            return research_store_.list_transcripts(*upstream_client_, current_upstream());
+        }
+        if (req.method == "POST") {
+            if (auto err = require_ingest_enabled()) return *err;
+            if (auto err = require_json_ct()) return *err;
+            return research_store_.register_transcript(
+                req.body, config_.rrsk_bin, *upstream_client_, current_upstream());
+        }
+        return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET or POST");
+    }
+
+    if (path.starts_with("/workbench/transcripts/")) {
+        if (req.method != "GET") {
+            return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET");
+        }
+        const auto record_id = path.substr(std::string_view{"/workbench/transcripts/"}.size());
+        return research_store_.get_transcript(record_id, *upstream_client_, current_upstream());
+    }
+
+    if (path == "/workbench/requests") {
+        if (req.method == "GET") {
+            return research_store_.list_requests();
+        }
+        if (req.method == "POST") {
+            if (auto err = require_json_ct()) return *err;
+            return research_store_.create_request(req.body, *upstream_client_, current_upstream());
+        }
+        return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET or POST");
+    }
+
+    if (path.starts_with("/workbench/requests/")) {
+        const auto tail = path.substr(std::string_view{"/workbench/requests/"}.size());
+        const auto slash1 = tail.find('/');
+        if (slash1 == std::string_view::npos) {
+            if (req.method != "GET") {
+                return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET");
+            }
+            return research_store_.get_request(tail);
+        }
+        const auto request_id = tail.substr(0, slash1);
+        const auto rest = tail.substr(slash1 + 1);
+        if (rest == "export") {
+            if (req.method != "GET") {
+                return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET");
+            }
+            return research_store_.export_request_zip(request_id);
+        }
+        if (rest == "cancel") {
+            if (req.method != "POST") {
+                return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use POST");
+            }
+            std::string reason;
+            if (!req.body.empty()) {
+                if (const auto pj = json::parse(req.body); pj && pj->is_object()) {
+                    reason = std::string(pj->get_string("reason").value_or(""));
+                }
+            }
+            return research_store_.cancel_request(request_id, reason);
+        }
+        if (rest == "responses") {
+            if (req.method != "POST") {
+                return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use POST");
+            }
+            if (auto err = require_json_ct()) return *err;
+            return research_store_.receive_response(
+                request_id, req.body, *upstream_client_, current_upstream());
+        }
+        if (rest.starts_with("responses/")) {
+            const auto rtail = rest.substr(std::string_view{"responses/"}.size());
+            const auto slash2 = rtail.find('/');
+            if (slash2 != std::string_view::npos) {
+                const auto response_id = rtail.substr(0, slash2);
+                const auto action = rtail.substr(slash2 + 1);
+                if (action == "reject") {
+                    if (req.method != "POST") {
+                        return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use POST");
+                    }
+                    std::string reason;
+                    if (!req.body.empty()) {
+                        if (const auto pj = json::parse(req.body); pj && pj->is_object()) {
+                            reason = std::string(pj->get_string("reason").value_or(""));
+                        }
+                    }
+                    return research_store_.reject_response(request_id, response_id, reason);
+                }
+                if (action == "incorporate") {
+                    if (req.method != "POST") {
+                        return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use POST");
+                    }
+                    if (auto err = require_ingest_enabled()) return *err;
+                    if (auto err = require_json_ct()) return *err;
+                    const auto parsed = json::parse(req.body);
+                    if (!parsed || !parsed->is_object()) {
+                        return http::json_error_response(400, "Bad Request", "INVALID_JSON", "Body must be JSON object");
+                    }
+                    return research_store_.incorporate_response(
+                        request_id,
+                        response_id,
+                        parsed->get_string("authorized_by").value_or(""),
+                        parsed->get_string("authorization_note").value_or(""),
+                        parsed->get_bool("confirm").value_or(false),
+                        config_.rrsk_bin,
+                        *upstream_client_,
+                        current_upstream());
+                }
+            }
+        }
+    }
+
+    if (path.starts_with("/workbench/investigate/")) {
+        if (req.method != "GET") {
+            return http::json_error_response(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Use GET");
+        }
+        const auto space_id = path.substr(std::string_view{"/workbench/investigate/"}.size());
+        return research_store_.investigate_space(space_id, *upstream_client_, current_upstream());
+    }
+
+    return http::json_error_response(404, "Not Found", "NOT_FOUND", "Research endpoint not found");
+}
+
 http::HttpResponse WorkbenchRouter::handle_api_proxy(const http::HttpRequest& req) {
     std::string upstream_path = req.target.substr(4);  // strip "/api"
     if (upstream_path.empty() || upstream_path.front() == '?') {
@@ -532,6 +678,12 @@ http::HttpResponse WorkbenchRouter::handle(const http::HttpRequest& req) {
 
     if (path == "/workbench/ingest/proposals" || path.starts_with("/workbench/ingest/proposals/")) {
         return handle_ingest_route(req, path);
+    }
+
+    if (path == "/workbench/transcripts" || path.starts_with("/workbench/transcripts/") ||
+        path == "/workbench/requests" || path.starts_with("/workbench/requests/") ||
+        path.starts_with("/workbench/investigate/")) {
+        return handle_research_route(req, path);
     }
 
     if (path == "/api" || path.starts_with("/api/")) {

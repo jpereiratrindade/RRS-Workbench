@@ -14,6 +14,9 @@ namespace rrsw::ingest {
 /// Validates that a proposal ID contains only [A-Za-z0-9_-] (1..96 chars).
 [[nodiscard]] bool is_valid_proposal_id(std::string_view id) noexcept;
 
+/// Strictly validates UTF-8 bytes without NUL bytes, surrogates, or overlong encodings.
+[[nodiscard]] bool is_valid_utf8(std::string_view bytes) noexcept;
+
 /// Validates structural conformity of an external rrsk/0.1 operation batch without mutating anything.
 [[nodiscard]] json::Value analyze_proposal(std::string_view raw_json);
 
