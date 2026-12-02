@@ -106,3 +106,33 @@ Conforme a diretriz **RRS-DIR-INGEST-001** e a especificação [docs/contrato-rr
 | 02/12/2026 | Exceção automática de `bundles/import` em `read-first` e troca de upstream sem validação prévia de contrato comprometiam previsibilidade | Lacuna de segurança/UX | **Workbench** (`--allow-import`, probe `/health`, guardas assíncronos e CSRF) | Resolvido e coberto por testes |
 | 02/12/2026 | Truncamento por índice de bytes (`short_label`) dividia caracteres multibyte UTF-8 (`ç`, `ã`) produzindo JSON inválido no estado do kernel | Bug de codificação | **Workbench** (`src/research.cpp`) | Corrigido por corte em fronteira de codepoint UTF-8 e testado com `RRS-K` real |
 | 02/12/2026 | Primeira ingestão analítica real (`249 ops`) revelou custo $O(N^2)$ de snapshots por transição no `RRS-K` (`40,85s` no `export-bundle`, `49,4 MiB` excedendo `kMaxRequestBodyBytes = 16 MiB` e `SO_RCVTIMEO = 5s`) | Escalabilidade de bundle e replay | **Workbench** (compilação compacta `compact/1` para metadados, timeout `120s` e diagnóstico estruturado) e evolução futura no **RRS-K** (bundles sem snapshots redundantes / limite HTTP configurável) | Mitigado no `RRS-W` (`~104 ops`, `~9 MiB`) sem perder dados e sem alterar invariantes do kernel |
+
+## 7. Princípio Orientador e Disciplina Experimental (Escalabilidade Cognitiva)
+
+> *Preservar a complexidade na estrutura computacional, revelar a complexidade progressivamente na interface e produzir compreensão na atividade investigativa.*
+
+A primeira ingestão analítica real (`EXP01`) demonstrou a capacidade do `RRS-K` de representar com rigor uma única transcrição (39 identidades, 39 descritores, 22 relações e 2 materialidades). Ao mesmo tempo, evidenciou a distinção crítica entre **capacidade de representação** (computacional) e **capacidade de síntese e compreensão** (cognitiva): com dezenas de transcrições, expor todos os elementos simultaneamente em um mesmo plano visual torna o produto da análise mais difícil de interpretar do que os próprios relatos.
+
+### 7.1 Escalas investigativas e encaminhamento por componente
+
+| Escala | Objeto | Finalidade |
+| ------ | ------ | ---------- |
+| Individual | Uma transcrição | Compreender o relato e identificar achados candidatos |
+| Comparativa | Duas ou mais transcrições | Reconhecer convergências, divergências e complementaridades |
+| Coletiva | Acervo de transcrições | Investigar processos, condicionantes, padrões e potenciais fenômenos emergentes |
+
+| Componente | Encaminhamento |
+| ---------- | -------------- |
+| `RRS-K` | Preservar a capacidade expressiva e a granularidade dos registros |
+| `Bancada` | Manter como interface investigativa principal (revelação progressiva a partir de achados) |
+| `Rede` | Evoluir futuramente para apresentação contextual sob demanda (achado, transcrição, acervo) |
+| `Matriz` | Priorizar comparações entre relatos e achados |
+| `Trajetória` | Distinguir temporalidade dos acontecimentos e histórico técnico dos registros |
+| `Acervo` | Atuar como base organizadora das investigações |
+| `Ingestão` | Manter fluxo completo para análises individuais e coletivas |
+| `Estrutura técnica` | Preservar para inspeção, auditoria e desenvolvimento |
+
+### 7.2 Decisão experimental vigente
+
+- **Congelamento deliberado de novas visualizações:** evitar adicionar novas visualizações de rede, posicionamento de nós ou widgets especulativos antes de realizar o primeiro experimento com um coletivo de **5 a 10 transcrições** (executando análise individual seguida de análise coletiva).
+- **Critério empírico de utilidade:** observar diretamente o que o `RRS-W` acrescenta à capacidade investigativa em comparação com a leitura das transcrições e análises isoladas, deixando as necessidades emergentes desse uso coletivo guiarem os próximos passos.

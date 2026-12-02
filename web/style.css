@@ -1233,7 +1233,7 @@ a:focus-visible,
   padding-bottom: 10px;
   border-bottom: 1px solid var(--line);
 }
-.bench-subnav-btn {
+.bench-subnav .bench-subnav-btn {
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--ink);
@@ -1246,10 +1246,10 @@ a:focus-visible,
   align-items: center;
   gap: 7px;
 }
-.bench-subnav-btn:hover {
+.bench-subnav .bench-subnav-btn:hover {
   border-color: #78a9a3;
 }
-.bench-subnav-btn.active {
+.bench-subnav .bench-subnav-btn.active {
   background: var(--teal);
   border-color: var(--teal);
   color: #ffffff;

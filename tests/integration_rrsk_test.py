@@ -218,10 +218,14 @@ def main() -> int:
             procs.append(p_rrsk_empty)
             wait_ready(f"http://127.0.0.1:{port_rrsk_empty}/health", p_rrsk_empty, "rrsk-empty")
 
+            ingest_ro_dir = os.path.join(td, "ingest_ro")
+            ingest_imp_dir = os.path.join(td, "ingest_imp")
+
             p_rrsw_ro = subprocess.Popen(
                 [
                     args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_ro),
                     "--upstream", f"http://127.0.0.1:{port_rrsk_ok}",
+                    "--ingest-dir", ingest_ro_dir,
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
@@ -305,7 +309,7 @@ def main() -> int:
                 [
                     args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_imp),
                     "--upstream", f"http://127.0.0.1:{port_rrsk_empty}",
-                    "--allow-import",
+                    "--allow-import", "--ingest-dir", ingest_imp_dir,
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )

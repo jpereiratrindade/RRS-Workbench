@@ -10,11 +10,11 @@
     />
     <title>RRS-Workbench · Bancada de Representação</title>
     <link rel="icon" href="/mark.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="/style.css?v=2" />
-    <script src="/api.js?v=2" defer></script>
-    <script src="/projection.js?v=2" defer></script>
-    <script src="/views.js?v=2" defer></script>
-    <script src="/app.js?v=2" defer></script>
+    <link rel="stylesheet" href="/style.css?v=3" />
+    <script src="/api.js?v=3" defer></script>
+    <script src="/projection.js?v=3" defer></script>
+    <script src="/views.js?v=3" defer></script>
+    <script src="/app.js?v=3" defer></script>
   </head>
   <body>
     <a class="skip" href="#main-stage">Ir para a área principal</a>
@@ -54,10 +54,6 @@
             <button id="open-research-tab-btn" type="button" class="bench-side-btn">
               <span>Solicitações</span>
               <span id="requests-count" class="side-count">0</span>
-            </button>
-            <button id="open-ingest-tab-btn" type="button" class="bench-side-btn">
-              <span>Propostas</span>
-              <span id="ingest-count" class="side-count">0</span>
             </button>
           </nav>
         </section>
@@ -119,6 +115,9 @@
                 Receber proposta…
                 <input id="ingest-proposal-input" type="file" accept=".json,application/json" hidden />
               </label>
+              <button id="open-ingest-tab-btn" type="button" class="btn btn-ghost btn-sm">
+                Fila (<span id="ingest-count">0</span>)
+              </button>
             </div>
           </section>
 
