@@ -599,6 +599,8 @@ struct ScopedTempDir {
                      mmeta ? std::string(mmeta->get_string("registered_at").value_or("")) : std::string{});
         item.emplace("registered_by",
                      mmeta ? std::string(mmeta->get_string("registered_by").value_or("")) : std::string{});
+        item.emplace("os_account",
+                     mmeta ? std::string(mmeta->get_string("os_account").value_or("")) : std::string{});
         item.emplace("usage_authorization",
                      mmeta ? std::string(mmeta->get_string("usage_authorization").value_or("authorized_for_analysis"))
                            : "authorized_for_analysis");
@@ -1854,6 +1856,7 @@ http::HttpResponse ResearchStore::get_transcript(
 
 http::HttpResponse ResearchStore::register_transcript(
     std::string_view body_json,
+    const identity::ActorContext& actor,
     const std::filesystem::path& rrsk_bin,
     upstream::UpstreamClient& upstream_client,
     const http::ParsedUrl& upstream) {
@@ -1887,7 +1890,13 @@ http::HttpResponse ResearchStore::register_transcript(
             "Arquivo não contém UTF-8 válido (ou contém bytes NUL)");
     }
 
-    const std::string registered_by = std::string(trim_ws(parsed->get_string("registered_by").value_or("")));
+    const auto declared_reg_by = parsed->get_string("registered_by").value_or("");
+    const auto resolved_reg = actor.resolve_actor(declared_reg_by, "registered_by");
+    if (!resolved_reg) {
+        return http::json_error_response(
+            403, "Forbidden", "IDENTITY_MISMATCH", resolved_reg.error());
+    }
+    const std::string registered_by = std::string(trim_ws(*resolved_reg));
     if (registered_by.empty()) {
         return http::json_error_response(
             400, "Bad Request", "MISSING_AGENT", "Campo obrigatório 'registered_by' ausente ou vazio");
@@ -1978,6 +1987,7 @@ http::HttpResponse ResearchStore::register_transcript(
     space_meta.emplace("record_id", record_id);
     space_meta.emplace("original_filename", filename);
     space_meta.emplace("sha256", sha);
+    actor.identity.stamp_string_metadata(space_meta, actor.mode, actor.session_token_enabled);
 
     json::Object mat_meta;
     mat_meta.emplace("rrsw_role", "primary_transcript");
@@ -2002,7 +2012,12 @@ http::HttpResponse ResearchStore::register_transcript(
 
     if (const auto* req_meta = parsed->find("metadata"); req_meta && req_meta->as_object()) {
         for (const auto& [k, v] : *req_meta->as_object()) {
-            if (k == "text_utf8" || k == "sha256" || k == "record_id" || k == "rrsw_role") continue;
+            if (k == "text_utf8" || k == "sha256" || k == "record_id" || k == "rrsw_role" ||
+                k == "registered_by" || k == "registered_at" || k == "os_user" || k == "os_uid" ||
+                k == "os_host" || k == "os_account" || k == "os_display_name" ||
+                k == "identity_source" || k == "identity_mode" || k == "session_auth") {
+                continue;
+            }
             if (const auto sv = v.as_string()) {
                 mat_meta.insert_or_assign(k, std::string(*sv));
             } else if (const auto bv = v.as_bool()) {
@@ -2012,6 +2027,7 @@ http::HttpResponse ResearchStore::register_transcript(
             }
         }
     }
+    actor.identity.stamp_string_metadata(mat_meta, actor.mode, actor.session_token_enabled);
     if (const auto top_auth = parsed->get_string("usage_authorization");
         top_auth.has_value() && !trim_ws(*top_auth).empty()) {
         mat_meta.insert_or_assign("usage_authorization", std::string(trim_ws(*top_auth)));
@@ -2030,6 +2046,7 @@ http::HttpResponse ResearchStore::register_transcript(
         json::Object pm;
         pm.emplace("authorization_status", "authorized");
         pm.emplace("epistemic_status", "primary_source_record");
+        actor.identity.stamp_string_metadata(pm, actor.mode, actor.session_token_enabled);
         json::Object p;
         p.emplace("materiality_ids", json::Array{});
         p.emplace("method", std::move(method));
@@ -2088,6 +2105,8 @@ http::HttpResponse ResearchStore::register_transcript(
     out.emplace("sha256", sha);
     out.emplace("size_bytes", text_opt->size());
     out.emplace("original_filename", filename);
+    out.emplace("registered_by", registered_by);
+    out.emplace("os_identity", actor.identity.to_json());
     return json_response(json::Value{std::move(out)}, 201, "Created");
 }
 
@@ -2178,6 +2197,7 @@ http::HttpResponse ResearchStore::get_request(std::string_view request_id) const
 
 http::HttpResponse ResearchStore::create_request(
     std::string_view body_json,
+    const identity::ActorContext& actor,
     upstream::UpstreamClient& upstream_client,
     const http::ParsedUrl& upstream) {
     const auto parsed = json::parse(body_json);
@@ -2192,7 +2212,13 @@ http::HttpResponse ResearchStore::create_request(
     }
 
     const std::string objective = std::string(trim_ws(parsed->get_string("objective").value_or("")));
-    const std::string requested_by = std::string(trim_ws(parsed->get_string("requested_by").value_or("")));
+    const auto declared_req_by = parsed->get_string("requested_by").value_or("");
+    const auto resolved_req = actor.resolve_actor(declared_req_by, "requested_by");
+    if (!resolved_req) {
+        return http::json_error_response(
+            403, "Forbidden", "IDENTITY_MISMATCH", resolved_req.error());
+    }
+    const std::string requested_by = std::string(trim_ws(*resolved_req));
     const std::string target_elab = std::string(trim_ws(parsed->get_string("target_elaborator").value_or("ChatGPT")));
     const std::string title = std::string(trim_ws(parsed->get_string("title").value_or("")));
     const std::string restrictions = std::string(trim_ws(parsed->get_string("disclosure_restrictions").value_or("")));
@@ -2346,6 +2372,7 @@ http::HttpResponse ResearchStore::create_request(
     manifest_obj.emplace("mode", mode);
     manifest_obj.emplace("objective", objective);
     manifest_obj.emplace("requested_by", requested_by);
+    manifest_obj.emplace("requested_os_account", actor.identity.account);
     manifest_obj.emplace("target_elaborator", target_elab);
     manifest_obj.emplace("disclosure_restrictions", restrictions);
     manifest_obj.emplace("created_at", created_at);
@@ -2367,6 +2394,8 @@ http::HttpResponse ResearchStore::create_request(
         h.emplace("from", "");
         h.emplace("to", "prepared");
         h.emplace("at", created_at);
+        h.emplace("actor", requested_by);
+        h.emplace("os_account", actor.identity.account);
         h.emplace("detail", "Seleção congelada e pacote ZIP preparado");
         history.push_back(json::Value{std::move(h)});
     }
@@ -2379,6 +2408,7 @@ http::HttpResponse ResearchStore::create_request(
     req_meta.emplace("objective", objective);
     req_meta.emplace("questions", json::Value{std::move(questions)});
     req_meta.emplace("requested_by", requested_by);
+    req_meta.emplace("requested_os_identity", actor.identity.to_json());
     req_meta.emplace("target_elaborator", target_elab);
     req_meta.emplace("disclosure_restrictions", restrictions);
     req_meta.emplace("created_at", created_at);
@@ -2437,7 +2467,8 @@ http::HttpResponse ResearchStore::create_request(
     return json_response(json::Value{std::move(out)}, 201, "Created");
 }
 
-http::HttpResponse ResearchStore::export_request_zip(std::string_view request_id) {
+http::HttpResponse ResearchStore::export_request_zip(
+    std::string_view request_id, const identity::ActorContext& actor) {
     if (!is_safe_id(request_id)) {
         return http::json_error_response(400, "Bad Request", "INVALID_REQUEST_ID", "Malformed request_id");
     }
@@ -2464,6 +2495,8 @@ http::HttpResponse ResearchStore::export_request_zip(std::string_view request_id
                 h1.emplace("from", "prepared");
                 h1.emplace("to", "exported");
                 h1.emplace("at", now);
+                h1.emplace("actor", actor.identity.canonical_actor);
+                h1.emplace("os_account", actor.identity.account);
                 h1.emplace("detail", "Pacote ZIP exportado");
                 hist->push_back(json::Value{std::move(h1)});
             }
@@ -2471,6 +2504,8 @@ http::HttpResponse ResearchStore::export_request_zip(std::string_view request_id
             h2.emplace("from", "exported");
             h2.emplace("to", "awaiting_return");
             h2.emplace("at", now);
+            h2.emplace("actor", actor.identity.canonical_actor);
+            h2.emplace("os_account", actor.identity.account);
             h2.emplace("detail", "Aguardando retorno manual do elaborador externo");
             hist->push_back(json::Value{std::move(h2)});
             obj->insert_or_assign("status", json::Value{"awaiting_return"});
@@ -2490,7 +2525,8 @@ http::HttpResponse ResearchStore::export_request_zip(std::string_view request_id
     return resp;
 }
 
-http::HttpResponse ResearchStore::cancel_request(std::string_view request_id, std::string_view reason) {
+http::HttpResponse ResearchStore::cancel_request(
+    std::string_view request_id, std::string_view reason, const identity::ActorContext& actor) {
     if (!is_safe_id(request_id)) {
         return http::json_error_response(400, "Bad Request", "INVALID_REQUEST_ID", "Malformed request_id");
     }
@@ -2510,15 +2546,21 @@ http::HttpResponse ResearchStore::cancel_request(std::string_view request_id, st
         return http::json_error_response(409, "Conflict", "ALREADY_INCORPORATED",
                                          "Solicitação já incorporada não pode ser cancelada");
     }
+    const std::string now = current_utc_iso8601();
     if (auto* hist = obj->at("history").as_array_mut()) {
         json::Object h;
         h.emplace("from", cur);
         h.emplace("to", "cancelled");
-        h.emplace("at", current_utc_iso8601());
+        h.emplace("at", now);
+        h.emplace("actor", actor.identity.canonical_actor);
+        h.emplace("os_account", actor.identity.account);
         h.emplace("detail", trim_ws(reason).empty() ? "Cancelada pelo investigador" : std::string(trim_ws(reason)));
         hist->push_back(json::Value{std::move(h)});
     }
     obj->insert_or_assign("status", json::Value{"cancelled"});
+    obj->insert_or_assign("cancelled_by", json::Value{actor.identity.canonical_actor});
+    obj->insert_or_assign("cancelled_at", json::Value{now});
+    obj->insert_or_assign("cancelled_os_identity", actor.identity.to_json());
     (void)write_file_bytes(rdir / "request.json", json::dump(*parsed, true) + "\n");
 
     json::Object out;
@@ -2530,6 +2572,7 @@ http::HttpResponse ResearchStore::cancel_request(std::string_view request_id, st
 http::HttpResponse ResearchStore::receive_response(
     std::string_view request_id,
     std::string_view body_json,
+    const identity::ActorContext& actor,
     upstream::UpstreamClient& upstream_client,
     const http::ParsedUrl& upstream) {
     if (!is_safe_id(request_id)) {
@@ -2662,6 +2705,8 @@ http::HttpResponse ResearchStore::receive_response(
     rmeta.emplace("request_id", std::string(request_id));
     rmeta.emplace("filename", filename);
     rmeta.emplace("received_at", now);
+    rmeta.emplace("received_by", actor.identity.canonical_actor);
+    rmeta.emplace("received_os_identity", actor.identity.to_json());
     rmeta.emplace("original_sha256", resp_sha);
     rmeta.emplace("size_bytes", raw_resp.size());
     rmeta.emplace("compiled_format", "compact/1");
@@ -2684,6 +2729,8 @@ http::HttpResponse ResearchStore::receive_response(
             h1.emplace("from", prev);
             h1.emplace("to", "received");
             h1.emplace("at", now);
+            h1.emplace("actor", actor.identity.canonical_actor);
+            h1.emplace("os_account", actor.identity.account);
             h1.emplace("detail", std::format("Resposta '{}' recebida (SHA-256 {})", response_id, resp_sha.substr(0, 12)));
             hist->push_back(json::Value{std::move(h1)});
 
@@ -2691,6 +2738,8 @@ http::HttpResponse ResearchStore::receive_response(
             h2.emplace("from", "received");
             h2.emplace("to", target_status);
             h2.emplace("at", now);
+            h2.emplace("actor", actor.identity.canonical_actor);
+            h2.emplace("os_account", actor.identity.account);
             h2.emplace("detail", valid ? "Validação estrutural e offsets aprovados; pronta para revisão humana"
                                        : "Validação encontrou erros impeditivos");
             hist->push_back(json::Value{std::move(h2)});
@@ -2716,7 +2765,8 @@ http::HttpResponse ResearchStore::receive_response(
 http::HttpResponse ResearchStore::reject_response(
     std::string_view request_id,
     std::string_view response_id,
-    std::string_view reason) {
+    std::string_view reason,
+    const identity::ActorContext& actor) {
     if (!is_safe_id(request_id) || !is_safe_id(response_id)) {
         return http::json_error_response(400, "Bad Request", "INVALID_ID", "Malformed request_id or response_id");
     }
@@ -2742,6 +2792,9 @@ http::HttpResponse ResearchStore::reject_response(
     const std::string why = trim_ws(reason).empty() ? "Revisão solicitada pelo investigador" : std::string(trim_ws(reason));
     rm_json->as_object_mut()->insert_or_assign("status", json::Value{"rejected"});
     rm_json->as_object_mut()->insert_or_assign("rejection_reason", json::Value{why});
+    rm_json->as_object_mut()->insert_or_assign("rejected_by", json::Value{actor.identity.canonical_actor});
+    rm_json->as_object_mut()->insert_or_assign("rejected_at", json::Value{now});
+    rm_json->as_object_mut()->insert_or_assign("rejected_os_identity", actor.identity.to_json());
     (void)write_file_bytes(resp_dir / "response_meta.json", json::dump(*rm_json, true) + "\n");
 
     auto* req_obj = req_json->as_object_mut();
@@ -2751,6 +2804,8 @@ http::HttpResponse ResearchStore::reject_response(
         h.emplace("from", prev);
         h.emplace("to", "awaiting_return");
         h.emplace("at", now);
+        h.emplace("actor", actor.identity.canonical_actor);
+        h.emplace("os_account", actor.identity.account);
         h.emplace("detail", std::format("Resposta '{}' rejeitada ({})", response_id, why));
         hist->push_back(json::Value{std::move(h)});
     }
@@ -2770,14 +2825,25 @@ http::HttpResponse ResearchStore::incorporate_response(
     std::string_view authorized_by,
     std::string_view authorization_note,
     bool confirm,
+    const identity::ActorContext& actor,
     const std::filesystem::path& rrsk_bin,
     upstream::UpstreamClient& upstream_client,
     const http::ParsedUrl& upstream) {
     if (!is_safe_id(request_id) || !is_safe_id(response_id)) {
         return http::json_error_response(400, "Bad Request", "INVALID_ID", "Malformed request_id or response_id");
     }
-    const auto auth_trimmed = trim_ws(authorized_by);
-    if (!confirm || auth_trimmed.empty()) {
+    if (!confirm) {
+        return http::json_error_response(
+            400, "Bad Request", "INVALID_PARAMETER",
+            "Autorização exige 'confirm': true");
+    }
+    const auto resolved_auth = actor.resolve_actor(authorized_by, "authorized_by");
+    if (!resolved_auth) {
+        return http::json_error_response(
+            403, "Forbidden", "IDENTITY_MISMATCH", resolved_auth.error());
+    }
+    const auto auth_trimmed = trim_ws(*resolved_auth);
+    if (auth_trimmed.empty()) {
         return http::json_error_response(
             400, "Bad Request", "INVALID_PARAMETER",
             "Autorização exige 'authorized_by' não vazio e 'confirm': true");
@@ -2876,6 +2942,7 @@ http::HttpResponse ResearchStore::incorporate_response(
         pmeta->insert_or_assign("authorization_status", json::Value{"authorized"});
         pmeta->insert_or_assign("authorized_at", json::Value{now});
         pmeta->insert_or_assign("original_response_sha256", json::Value{orig_sha});
+        actor.identity.stamp_string_metadata(*pmeta, actor.mode, actor.session_token_enabled);
         if (!note_str.empty()) {
             pmeta->insert_or_assign("authorization_note", json::Value{note_str});
         }
@@ -2943,6 +3010,7 @@ http::HttpResponse ResearchStore::incorporate_response(
             ro->insert_or_assign("status", json::Value{"incorporated"});
             ro->insert_or_assign("authorized_by", json::Value{auth_by_str});
             ro->insert_or_assign("authorized_at", json::Value{now});
+            ro->insert_or_assign("authorized_os_identity", actor.identity.to_json());
             ro->insert_or_assign("authorization_note", json::Value{note_str});
             ro->insert_or_assign("incorporated_space_id", json::Value{an_space});
             ro->insert_or_assign("head_state_id", json::Value{head_state_id});
@@ -2957,6 +3025,8 @@ http::HttpResponse ResearchStore::incorporate_response(
                 h1.emplace("from", prev);
                 h1.emplace("to", "authorized");
                 h1.emplace("at", now);
+                h1.emplace("actor", auth_by_str);
+                h1.emplace("os_account", actor.identity.account);
                 h1.emplace("detail", std::format("Autorizado por '{}'", auth_by_str));
                 hist->push_back(json::Value{std::move(h1)});
 
@@ -2964,6 +3034,8 @@ http::HttpResponse ResearchStore::incorporate_response(
                 h2.emplace("from", "authorized");
                 h2.emplace("to", "incorporated");
                 h2.emplace("at", now);
+                h2.emplace("actor", auth_by_str);
+                h2.emplace("os_account", actor.identity.account);
                 h2.emplace("detail", std::format("Constituído em '{}' ({})", an_space, head_state_id));
                 hist->push_back(json::Value{std::move(h2)});
             }
@@ -2986,6 +3058,7 @@ http::HttpResponse ResearchStore::incorporate_response(
     out.emplace("applied_transitions", applied_transitions);
     out.emplace("authorized_by", auth_by_str);
     out.emplace("authorized_at", now);
+    out.emplace("os_identity", actor.identity.to_json());
     out.emplace("live_verify_ok", verify_ok);
     return json_response(json::Value{std::move(out)});
 }

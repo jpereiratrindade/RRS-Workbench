@@ -103,6 +103,9 @@
     shell: document.getElementById("workbench-shell") || document.querySelector?.(".workbench-shell"),
     connBadge: document.getElementById("conn-badge"),
     connText: document.getElementById("conn-text"),
+    osIdentityRow: document.getElementById("os-identity-row"),
+    osIdentityBadge: document.getElementById("os-identity-badge"),
+    osIdentityText: document.getElementById("os-identity-text"),
     upstreamForm: document.getElementById("upstream-form"),
     upstreamInput: document.getElementById("upstream-input"),
     adapterMode: document.getElementById("adapter-mode"),
@@ -160,6 +163,84 @@
   function setConnectionStatus(ok, label) {
     dom.connBadge.className = `status-pill ${ok ? "status-ok" : "status-err"}`;
     dom.connText.textContent = label;
+  }
+
+  function renderOsIdentityBadge(info, authenticated = true) {
+    if (!dom.osIdentityRow || !dom.osIdentityBadge || !dom.osIdentityText) return;
+    const osId = info?.os_identity;
+    if (!osId && authenticated) {
+      dom.osIdentityRow.hidden = true;
+      return;
+    }
+    dom.osIdentityRow.hidden = false;
+    if (authenticated) {
+      const shortName = osId.username || osId.account || "OS";
+      const fullActor = osId.canonical_actor || osId.account || shortName;
+      const modeLabel = info?.identity_mode || "os-enforced";
+      const sessLabel = info?.session_auth_required ? "token OS" : "local";
+      dom.osIdentityBadge.className = "status-pill status-logged";
+      dom.osIdentityText.textContent = `Logado · ${shortName}`;
+      dom.osIdentityBadge.title = `Logado via OS: ${fullActor} · uid=${osId.uid ?? "—"} · modo=${modeLabel} · sessão=${sessLabel}`;
+    } else {
+      dom.osIdentityBadge.className = "status-pill status-unauth";
+      dom.osIdentityText.textContent = "Não autenticado";
+      dom.osIdentityBadge.title = osId?.account
+        ? `Sessão OS de ${osId.account} aguardando desbloqueio por token`
+        : "Sessão OS aguardando token";
+    }
+  }
+
+  function renderSessionUnlock(sessionInfo) {
+    const osId = sessionInfo?.os_identity;
+    const ownerLabel = osId?.canonical_actor || osId?.account || "usuário local do OS";
+    const tokenInput = el("input", {
+      type: "password",
+      placeholder: "Cole o token da sessão OS",
+      autocomplete: "off",
+      required: true,
+    });
+    const submitBtn = el("button", {
+      type: "submit",
+      className: "btn btn-sm",
+      textContent: "Desbloquear sessão OS",
+    });
+    const errMsg = el("p", { className: "muted-small", hidden: true });
+    const form = el(
+      "form",
+      {
+        className: "auth-form",
+        onSubmit: async (ev) => {
+          ev.preventDefault();
+          const tok = tokenInput.value.trim();
+          if (!tok) return;
+          submitBtn.disabled = true;
+          errMsg.hidden = true;
+          try {
+            await Api.authenticateSession(tok);
+            await refreshSpacesAndHealth();
+          } catch (authErr) {
+            errMsg.textContent = authErr.message || "Token inválido.";
+            errMsg.hidden = false;
+            submitBtn.disabled = false;
+          }
+        },
+      },
+      [
+        el("label", { className: "kv-key", textContent: "Token de sessão OS" }),
+        tokenInput,
+        errMsg,
+        el("div", { className: "modal-actions" }, [submitBtn]),
+      ]
+    );
+    dom.mainStage.replaceChildren(
+      el("div", { className: "session-lock-card" }, [
+        el("h2", { textContent: "Sessão OS protegida por token" }),
+        el("p", {
+          textContent: `Esta instância do RRS-Workbench pertence a '${ownerLabel}'. Abra pela URL exibida na inicialização do servidor (ou pelo script rrsw-open) ou informe o token de sessão gravado no arquivo 0600 do seu login.`,
+        }),
+        form,
+      ])
+    );
   }
 
   function openModal(title, contentNodes) {
@@ -529,6 +610,17 @@
         kv.appendChild(el("span", { className: "kv-key", textContent: "Justificativa" }));
         kv.appendChild(el("span", { textContent: prov.rationale_ref }));
       }
+      if (prov.metadata?.os_account) {
+        kv.appendChild(el("span", { className: "kv-key", textContent: "Conta OS" }));
+        kv.appendChild(
+          el("span", {
+            className: "mono",
+            textContent: `${prov.metadata.os_account}${
+              prov.metadata.identity_mode ? ` (${prov.metadata.identity_mode})` : ""
+            }`,
+          })
+        );
+      }
       card.appendChild(kv);
 
       const origins = trace.origins || [];
@@ -662,6 +754,13 @@
             el("span", { className: "mono", textContent: (prov.materiality_ids || []).join(", ") || "—" }),
             prov.rationale_ref ? el("span", { className: "kv-key", textContent: "Referência" }) : null,
             prov.rationale_ref ? el("span", { className: "mono", textContent: prov.rationale_ref }) : null,
+            pmeta.os_account ? el("span", { className: "kv-key", textContent: "Conta OS" }) : null,
+            pmeta.os_account
+              ? el("span", {
+                  className: "mono",
+                  textContent: `${pmeta.os_account}${pmeta.identity_mode ? ` (${pmeta.identity_mode})` : ""}`,
+                })
+              : null,
           ]),
           prov.evidence_quote
             ? el("div", {}, [
@@ -1435,12 +1534,17 @@
       return;
     }
 
+    const osActor = appState.info?.os_identity?.canonical_actor || "";
+    const identityEnforced = appState.info?.identity_mode === "os-enforced" && Boolean(osActor);
     const reqByInput = el("input", {
       type: "text",
-      className: "search-input",
+      className: identityEnforced ? "search-input input-locked" : "search-input",
       placeholder: "Solicitante (obrigatório)",
+      readonly: identityEnforced,
     });
-    reqByInput.value = appState.uiState.archiveRegisteredBy || "investigador";
+    reqByInput.value = identityEnforced
+      ? osActor
+      : appState.uiState.archiveRegisteredBy || osActor || "investigador";
     const objectiveInput = el("input", {
       type: "text",
       className: "search-input",
@@ -1765,6 +1869,7 @@
       dom.upstreamInput.value = info.upstream_url;
       dom.adapterMode.textContent = `modo: ${info.mode}`;
       dom.workbenchVersion.textContent = `RRS-W v${info.version}`;
+      renderOsIdentityBadge(info, true);
       syncImportPermissionUI(info);
       setConnectionStatus(Boolean(health.ok), health.ok ? "Conectado" : "Instável");
 
@@ -1801,6 +1906,13 @@
     } catch (err) {
       if (isAbortError(err)) return false;
       if (epoch !== guards.upstreamEpoch) return false;
+      if (err.status === 401 || err.code === "SESSION_AUTH_REQUIRED") {
+        setConnectionStatus(false, "Sessão OS");
+        const sess = await Api.getSessionStatus().catch(() => null);
+        renderOsIdentityBadge(sess, false);
+        renderSessionUnlock(sess);
+        return false;
+      }
       setConnectionStatus(false, "Desconectado");
       showNotice(`Não foi possível conectar ao RRS-K: ${err.message}`, true);
       return false;

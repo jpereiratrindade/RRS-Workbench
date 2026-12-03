@@ -26,13 +26,21 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
-def http_json(url: str, method: str = "GET", payload: dict | None = None, timeout: int = 60) -> tuple[int, dict]:
+def http_json(
+    url: str,
+    method: str = "GET",
+    payload: dict | None = None,
+    timeout: int = 60,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict]:
     data = None
-    headers = {"Accept": "application/json"}
+    req_headers = {"Accept": "application/json"}
+    if headers:
+        req_headers.update(headers)
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        req_headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=req_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8")
@@ -226,6 +234,7 @@ def main() -> int:
                     args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_ro),
                     "--upstream", f"http://127.0.0.1:{port_rrsk_ok}",
                     "--ingest-dir", ingest_ro_dir,
+                    "--no-session-token", "--identity-mode", "os-default",
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
@@ -310,6 +319,7 @@ def main() -> int:
                     args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_imp),
                     "--upstream", f"http://127.0.0.1:{port_rrsk_empty}",
                     "--allow-import", "--ingest-dir", ingest_imp_dir,
+                    "--no-session-token", "--identity-mode", "os-default",
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
@@ -375,6 +385,7 @@ def main() -> int:
                     args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_ing),
                     "--upstream", f"http://127.0.0.1:{port_rrsk_ing}",
                     "--allow-ingest", "--ingest-dir", ingest_dir, "--rrsk-bin", args.rrsk,
+                    "--no-session-token", "--identity-mode", "os-default",
                 ],
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             )
@@ -437,6 +448,8 @@ def main() -> int:
             assert prov["elaborated_by"] == "ChatGPT", prov
             assert prov["authorized_by"] == "Pesquisador Teste", prov
             assert prov["method"] == "leitura_estruturada_chatgpt", prov
+            assert prov["metadata"].get("os_account"), prov["metadata"]
+            assert prov["metadata"].get("identity_mode") == "os-default", prov["metadata"]
 
             # Original file remains untouched after incorporation
             with open(saved_orig_path, "r", encoding="utf-8") as f:
@@ -538,6 +551,7 @@ def main() -> int:
                         args.rrsw, "--host", "127.0.0.1", "--port", str(port_rrsw_res),
                         "--upstream", f"http://127.0.0.1:{port_rrsk_res}",
                         "--allow-ingest", "--ingest-dir", ingest_res_dir, "--rrsk-bin", args.rrsk,
+                        "--no-session-token", "--identity-mode", "os-default",
                     ],
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 )
@@ -1013,6 +1027,144 @@ def main() -> int:
 
             st_vh_live, verify_heavy = http_json(f"{base_res}/api/v0.1/verify")
             assert st_vh_live == 200 and verify_heavy["ok"] is True, verify_heavy
+
+            # 9) Professional OS Login Session & Identity Enforcement E2E (default flags: os-enforced + 0600 session token)
+            store_os = os.path.join(td, "store_os_session.json")
+            run_rrsk(args.rrsk, ["init", "--store", store_os])
+            port_rrsk_os = free_port()
+            ingest_os_dir = os.path.join(td, "ingest_os")
+            sess_file = os.path.join(td, "runtime_os", "session.json")
+
+            p_rrsk_os = subprocess.Popen(
+                [args.rrsk, "serve", "--store", store_os, "--host", "127.0.0.1", "--port", str(port_rrsk_os)],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            procs.append(p_rrsk_os)
+            wait_ready(f"http://127.0.0.1:{port_rrsk_os}/health", p_rrsk_os, "rrsk-os")
+
+            p_rrsw_os = subprocess.Popen(
+                [
+                    args.rrsw, "--host", "127.0.0.1", "--port", "0",
+                    "--upstream", f"http://127.0.0.1:{port_rrsk_os}",
+                    "--allow-ingest", "--ingest-dir", ingest_os_dir,
+                    "--rrsk-bin", args.rrsk, "--session-file", sess_file,
+                ],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            )
+            procs.append(p_rrsw_os)
+
+            deadline = time.monotonic() + 8.0
+            while time.monotonic() < deadline and not os.path.exists(sess_file):
+                if p_rrsw_os.poll() is not None:
+                    raise RuntimeError(f"rrsw-os exited prematurely with code {p_rrsw_os.returncode}")
+                time.sleep(0.05)
+            assert os.path.exists(sess_file), "session file must be created on startup"
+            assert (os.stat(sess_file).st_mode & 0o777) == 0o600, "session file must have 0600 permissions"
+            assert (os.stat(os.path.dirname(sess_file)).st_mode & 0o777) == 0o700, "session dir must have 0700 permissions"
+
+            with open(sess_file, "r", encoding="utf-8") as sf:
+                sess_data = json.load(sf)
+            base_os = sess_data["url"]
+            os_token = sess_data["token"]
+            os_actor = sess_data["canonical_actor"]
+            os_account = sess_data["account"]
+            assert len(os_token) == 64 and sess_data["uid"] == os.geteuid(), sess_data
+
+            # Unauthenticated /workbench/info and /api/* blocked with 401
+            st_u1, err_u1 = http_json(f"{base_os}/workbench/info")
+            assert st_u1 == 401 and err_u1["error"]["code"] == "SESSION_AUTH_REQUIRED", (st_u1, err_u1)
+            st_u2, _ = http_json(f"{base_os}/api/v0.1/spaces")
+            assert st_u2 == 401
+
+            # GET /?token=... sets HttpOnly SameSite=Strict cookie and redirects 303 -> /
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self, req, fp, code, msg, headers, newurl):
+                    return None
+            opener = urllib.request.build_opener(NoRedirect)
+            try:
+                opener.open(f"{base_os}/?token={os_token}", timeout=10)
+                raise AssertionError("Expected 303 redirect on /?token=...")
+            except urllib.error.HTTPError as redir:
+                assert redir.code == 303, redir.code
+                assert redir.headers.get("Location") == "/"
+                cookie_hdr = redir.headers.get("Set-Cookie", "")
+                assert f"rrsw_session={os_token}" in cookie_hdr and "HttpOnly" in cookie_hdr and "SameSite=Strict" in cookie_hdr, cookie_hdr
+
+            auth_hdrs = {"Authorization": f"Bearer {os_token}"}
+            st_i, os_info = http_json(f"{base_os}/workbench/info", headers=auth_hdrs)
+            assert st_i == 200 and os_info["identity_mode"] == "os-enforced" and os_info["session_auth_required"] is True, os_info
+
+            # Spoofed registered_by rejected with 403 IDENTITY_MISMATCH
+            st_sp, err_sp = http_json(
+                f"{base_os}/workbench/transcripts",
+                method="POST",
+                headers=auth_hdrs,
+                payload={
+                    "filename": "os_test.txt",
+                    "registered_by": "Outro Pesquisador",
+                    "text_utf8": syn_a_text,
+                },
+            )
+            assert st_sp == 403 and err_sp["error"]["code"] == "IDENTITY_MISMATCH", (st_sp, err_sp)
+
+            # Omitted registered_by binds automatically to OS canonical_actor & stamps real RRS-K provenance
+            st_reg_os, res_reg_os = http_json(
+                f"{base_os}/workbench/transcripts",
+                method="POST",
+                headers=auth_hdrs,
+                payload={
+                    "filename": "os_test.txt",
+                    "text_utf8": syn_a_text,
+                },
+            )
+            assert st_reg_os == 201 and res_reg_os["registered_by"] == os_actor, (st_reg_os, res_reg_os)
+
+            st_tr_sp, tr_sp_state = http_json(
+                f"{base_os}/api/v0.1/spaces/{res_reg_os['space_id']}",
+                headers=auth_hdrs,
+            )
+            assert st_tr_sp == 200
+            mat_meta_os = tr_sp_state["result"]["materialities"][0]["metadata"]
+            assert mat_meta_os["registered_by"] == os_actor, mat_meta_os
+            assert mat_meta_os["os_account"] == os_account, mat_meta_os
+            assert mat_meta_os["os_uid"] == str(os.geteuid()), mat_meta_os
+            assert mat_meta_os["identity_mode"] == "os-enforced", mat_meta_os
+            assert mat_meta_os["session_auth"] == "os_session_token", mat_meta_os
+
+            st_ver_os, ver_os = http_json(f"{base_os}/api/v0.1/verify", headers=auth_hdrs)
+            assert st_ver_os == 200 and ver_os["ok"] is True, ver_os
+
+            # Create request with omitted requested_by -> binds to OS actor, then cancel -> records cancelled_by + history actor
+            st_req_os, res_req_os = http_json(
+                f"{base_os}/workbench/requests",
+                method="POST",
+                headers=auth_hdrs,
+                payload={
+                    "mode": "individual",
+                    "objective": "Teste de identidade OS",
+                    "record_ids": [res_reg_os["record_id"]],
+                },
+            )
+            assert st_req_os == 201 and res_req_os["request"]["requested_by"] == os_actor, (st_req_os, res_req_os)
+            os_req_id = res_req_os["request"]["request_id"]
+
+            st_can_os, res_can_os = http_json(
+                f"{base_os}/workbench/requests/{os_req_id}/cancel",
+                method="POST",
+                headers=auth_hdrs,
+                payload={"reason": "Encerramento de teste"},
+            )
+            assert st_can_os == 200 and res_can_os["request"]["cancelled_by"] == os_actor, (st_can_os, res_can_os)
+            assert res_can_os["request"]["history"][-1]["actor"] == os_actor, res_can_os["request"]["history"]
+
+            # Audit log records authenticated actions
+            st_aud, res_aud = http_json(f"{base_os}/workbench/audit", headers=auth_hdrs)
+            assert st_aud == 200 and len(res_aud["events"]) >= 3, (st_aud, res_aud)
+            assert res_aud["events"][0]["os_account"] == os_account, res_aud["events"][0]
+
+            # SIGTERM cleans up session file
+            stop_proc(p_rrsw_os)
+            assert not os.path.exists(sess_file), "session file must be removed on SIGTERM shutdown"
 
         print("All rrsw_integration_rrsk tests passed.")
         return 0

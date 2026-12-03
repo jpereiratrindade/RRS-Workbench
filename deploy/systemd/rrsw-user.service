@@ -1,0 +1,24 @@
+[Unit]
+Description=RRS-Workbench (Sessao de Usuario OS) — Interface visual e proxy local para o RRS-K
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/rrsw \
+  --host 127.0.0.1 \
+  --port 0 \
+  --upstream http://127.0.0.1:8099 \
+  --web-dir /usr/local/share/rrsw/web \
+  --ingest-dir %h/.local/share/rrsw/ingest \
+  --session-file %t/rrsw/session.json \
+  --identity-mode os-enforced \
+  --allow-ingest
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0077
+
+[Install]
+WantedBy=default.target

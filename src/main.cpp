@@ -1,17 +1,21 @@
 #include "rrsw/http.hpp"
+#include "rrsw/identity.hpp"
 #include "rrsw/server.hpp"
 #include "rrsw/upstream.hpp"
 
 #include <unistd.h>
 
+#include <cctype>
 #include <charconv>
 #include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
+#include <format>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -79,6 +83,10 @@ void print_usage() {
               << "  --allow-mutations         Permite encaminhar todas as mutacoes (/api/*)\n"
               << "  --allow-remote-bind       Permite escutar em hosts nao-loopback (sem auth/TLS)\n"
               << "  --allow-remote-upstream   Permite apontar upstream para hosts nao-loopback\n"
+              << "  --identity-mode <modo>    Vinculo de identidade OS: os-enforced (padrao) ou os-default\n"
+              << "  --session-token <token>   Define token explicito (>= 16 chars) para sessao OS local\n"
+              << "  --no-session-token        Desabilita token de sessao OS (nao recomendado em host multiusuario)\n"
+              << "  --session-file <caminho>  Arquivo 0600 com URL/token da sessao (padrao: XDG_RUNTIME_DIR/rrsw)\n"
               << "  --version                 Exibe a versao\n"
               << "  --help                    Exibe esta ajuda\n";
 }
@@ -98,6 +106,11 @@ int main(int argc, char** argv) {
     bool allow_mutations = false;
     bool allow_remote_bind = false;
     bool allow_remote_upstream = false;
+    auto identity_mode = rrsw::identity::IdentityMode::OsEnforced;
+    std::string session_token;
+    bool has_explicit_session_token = false;
+    bool no_session_token = false;
+    std::filesystem::path session_file;
 
     for (int i = 1; i < argc; ++i) {
         const std::string_view arg(argv[i]);
@@ -156,9 +169,41 @@ int main(int argc, char** argv) {
             allow_remote_bind = true;
         } else if (arg == "--allow-remote-upstream") {
             allow_remote_upstream = true;
+        } else if (arg == "--identity-mode") {
+            const auto v = require_val(arg);
+            const auto parsed_mode = rrsw::identity::parse_identity_mode(v);
+            if (!parsed_mode) {
+                std::cerr << "Erro em --identity-mode: " << parsed_mode.error() << "\n";
+                return 2;
+            }
+            identity_mode = *parsed_mode;
+        } else if (arg == "--session-token") {
+            session_token = std::string(require_val(arg));
+            has_explicit_session_token = true;
+        } else if (arg == "--no-session-token") {
+            no_session_token = true;
+        } else if (arg == "--session-file") {
+            session_file = std::filesystem::path(require_val(arg));
         } else {
             std::cerr << "Erro: opcao desconhecida '" << arg << "'. Use --help.\n";
             return 2;
+        }
+    }
+
+    if (has_explicit_session_token && no_session_token) {
+        std::cerr << "Erro: --session-token e --no-session-token sao mutuamente exclusivos.\n";
+        return 2;
+    }
+    if (has_explicit_session_token) {
+        if (session_token.size() < 16) {
+            std::cerr << "Erro: --session-token requer pelo menos 16 caracteres.\n";
+            return 2;
+        }
+        for (const unsigned char uc : session_token) {
+            if (std::isspace(uc) != 0 || uc < 0x20u || uc == 0x7fu) {
+                std::cerr << "Erro: --session-token nao pode conter espacos ou caracteres de controle.\n";
+                return 2;
+            }
         }
     }
 
@@ -183,6 +228,18 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    const auto os_identity = rrsw::identity::detect_os_identity();
+    if (no_session_token) {
+        std::cerr << "Aviso: --no-session-token ativo; qualquer usuario local com acesso a loopback pode operar esta instancia.\n";
+    } else if (!has_explicit_session_token) {
+        auto generated = rrsw::identity::generate_session_token();
+        if (!generated) {
+            std::cerr << "Erro ao gerar token de sessao OS: " << generated.error() << "\n";
+            return 1;
+        }
+        session_token = std::move(*generated);
+    }
+
     const std::string web_dir_str = std::filesystem::weakly_canonical(web_dir).string();
     const std::string ingest_dir_str = ingest_dir.string();
     const std::string rrsk_bin_str = rrsk_bin.empty() ? "(nao encontrado)" : rrsk_bin.string();
@@ -200,6 +257,10 @@ int main(int argc, char** argv) {
         .ingest_dir = std::move(ingest_dir),
         .rrsk_bin = std::move(rrsk_bin),
         .version = RRSW_VERSION,
+        .os_identity = os_identity,
+        .identity_mode = identity_mode,
+        .session_token = session_token,
+        .session_file = session_file,
     };
 
     auto client = std::make_shared<rrsw::upstream::TcpUpstreamClient>(max_body_bytes);
@@ -209,6 +270,21 @@ int main(int argc, char** argv) {
     if (!started) {
         std::cerr << "Erro ao iniciar servidor: " << started.error() << "\n";
         return 1;
+    }
+
+    std::optional<rrsw::identity::SessionFileGuard> session_guard;
+    if (!session_token.empty()) {
+        const std::filesystem::path effective_session_file =
+            session_file.empty()
+                ? (rrsw::identity::default_session_dir() / std::format("session-{}.json", *started))
+                : session_file;
+        auto guard = rrsw::identity::SessionFileGuard::create(
+            effective_session_file, os_identity, host, *started, session_token);
+        if (!guard) {
+            std::cerr << "Erro ao gravar arquivo de sessao OS: " << guard.error() << "\n";
+            return 1;
+        }
+        session_guard.emplace(std::move(*guard));
     }
 
     g_server = &server;
@@ -230,7 +306,14 @@ int main(int argc, char** argv) {
               << "  URL:        http://" << host << ":" << *started << "\n"
               << "  RRS-K:      " << upstream_str << "\n"
               << "  Modo:       " << mode_label << "\n"
-              << "  Max body:   " << max_body_mb << " MiB\n"
+              << "  Identidade: " << os_identity.canonical_actor
+              << " (uid=" << os_identity.uid << ", " << rrsw::identity::to_string(identity_mode) << ")\n"
+              << "  Sessao OS:  " << (session_token.empty() ? "desabilitada (--no-session-token)" : "protegida por token 0600") << "\n";
+    if (session_guard.has_value()) {
+        std::cout << "  Sessao arq: " << session_guard->path().string() << "\n"
+                  << "  Abrir URL:  http://" << host << ":" << *started << "/?token=" << session_token << "\n";
+    }
+    std::cout << "  Max body:   " << max_body_mb << " MiB\n"
               << "  Ingest dir: " << ingest_dir_str << "\n"
               << "  RRS-K bin:  " << rrsk_bin_str << "\n"
               << "  Web dir:    " << web_dir_str << "\n"
@@ -238,5 +321,6 @@ int main(int argc, char** argv) {
 
     server.serve_loop();
     g_server = nullptr;
+    session_guard.reset();
     return 0;
 }

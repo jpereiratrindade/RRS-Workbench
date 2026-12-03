@@ -743,7 +743,9 @@ http::HttpResponse ProposalStore::list_proposals() const {
 }
 
 http::HttpResponse ProposalStore::stage_proposal(
-    std::string_view filename, std::string_view raw_json) {
+    std::string_view filename,
+    std::string_view raw_json,
+    const identity::ActorContext& actor) {
     if (trim_ws(raw_json).empty()) {
         return http::json_error_response(
             400, "Bad Request", "EMPTY_PROPOSAL", "Proposal JSON content is empty");
@@ -798,6 +800,8 @@ http::HttpResponse ProposalStore::stage_proposal(
     }
     meta.emplace("operation_count", analysis.get_int("operation_count").value_or(0));
     meta.emplace("conforming", analysis.get_bool("conforming").value_or(false));
+    meta.emplace("staged_by", actor.identity.canonical_actor);
+    meta.emplace("staged_os_identity", actor.identity.to_json());
     meta.emplace("authorized_by", "");
     meta.emplace("authorized_at", "");
     meta.emplace("authorization_note", "");
@@ -855,6 +859,7 @@ http::HttpResponse ProposalStore::incorporate_proposal(
     std::string_view authorized_by,
     std::string_view authorization_note,
     bool confirm,
+    const identity::ActorContext& actor,
     const std::filesystem::path& rrsk_bin,
     upstream::UpstreamClient& upstream_client,
     const http::ParsedUrl& upstream) {
@@ -862,8 +867,20 @@ http::HttpResponse ProposalStore::incorporate_proposal(
         return http::json_error_response(
             400, "Bad Request", "INVALID_PROPOSAL_ID", "Malformed proposal_id");
     }
-    const auto auth_trimmed = trim_ws(authorized_by);
-    if (!confirm || auth_trimmed.empty()) {
+    if (!confirm) {
+        return http::json_error_response(
+            400,
+            "Bad Request",
+            "INVALID_PARAMETER",
+            "Incorporation requires explicit 'confirm': true");
+    }
+    const auto resolved_auth = actor.resolve_actor(authorized_by, "authorized_by");
+    if (!resolved_auth) {
+        return http::json_error_response(
+            403, "Forbidden", "IDENTITY_MISMATCH", resolved_auth.error());
+    }
+    const auto auth_trimmed = trim_ws(*resolved_auth);
+    if (auth_trimmed.empty()) {
         return http::json_error_response(
             400,
             "Bad Request",
@@ -961,6 +978,7 @@ http::HttpResponse ProposalStore::incorporate_proposal(
         pmeta->insert_or_assign("authorization_status", json::Value{"authorized"});
         pmeta->insert_or_assign("authorized_at", json::Value{authorized_at});
         pmeta->insert_or_assign("original_proposal_sha256", json::Value{original_sha});
+        actor.identity.stamp_string_metadata(*pmeta, actor.mode, actor.session_token_enabled);
         if (!note_str.empty()) {
             pmeta->insert_or_assign("authorization_note", json::Value{note_str});
         }
@@ -1211,6 +1229,7 @@ http::HttpResponse ProposalStore::incorporate_proposal(
         meta_obj.insert_or_assign("status", json::Value{"incorporated"});
         meta_obj.insert_or_assign("authorized_by", json::Value{auth_by_str});
         meta_obj.insert_or_assign("authorized_at", json::Value{authorized_at});
+        meta_obj.insert_or_assign("authorized_os_identity", actor.identity.to_json());
         meta_obj.insert_or_assign("authorization_note", json::Value{note_str});
         meta_obj.insert_or_assign("head_state_id", json::Value{head_state_id});
         meta_obj.insert_or_assign("state_digest", json::Value{state_digest});
@@ -1228,6 +1247,7 @@ http::HttpResponse ProposalStore::incorporate_proposal(
     out.emplace("applied_transitions", applied_transitions);
     out.emplace("authorized_by", auth_by_str);
     out.emplace("authorized_at", authorized_at);
+    out.emplace("os_identity", actor.identity.to_json());
     out.emplace("original_sha256", original_sha);
     return json_ok_response(json::Value{std::move(out)});
 }

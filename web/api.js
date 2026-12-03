@@ -81,6 +81,26 @@
     getWorkbenchInfo(opts = {}) {
       return requestJson("/workbench/info", opts);
     },
+    getSessionStatus(opts = {}) {
+      return requestJson("/workbench/session", opts);
+    },
+    authenticateSession(token, opts = {}) {
+      return requestJson("/workbench/session", {
+        ...opts,
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        body: JSON.stringify({ token }),
+      });
+    },
+    logoutSession(opts = {}) {
+      return requestJson("/workbench/session/logout", {
+        ...opts,
+        method: "POST",
+      });
+    },
+    listAuditEvents(opts = {}) {
+      return requestJson("/workbench/audit", opts);
+    },
     setUpstream(upstreamUrl, opts = {}) {
       return requestJson("/workbench/upstream", {
         ...opts,

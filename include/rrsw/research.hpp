@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rrsw/http.hpp"
+#include "rrsw/identity.hpp"
 #include "rrsw/json.hpp"
 #include "rrsw/upstream.hpp"
 
@@ -51,6 +52,7 @@ public:
         const http::ParsedUrl& upstream) const;
     [[nodiscard]] http::HttpResponse register_transcript(
         std::string_view body_json,
+        const identity::ActorContext& actor,
         const std::filesystem::path& rrsk_bin,
         upstream::UpstreamClient& upstream_client,
         const http::ParsedUrl& upstream);
@@ -60,27 +62,35 @@ public:
     [[nodiscard]] http::HttpResponse get_request(std::string_view request_id) const;
     [[nodiscard]] http::HttpResponse create_request(
         std::string_view body_json,
+        const identity::ActorContext& actor,
         upstream::UpstreamClient& upstream_client,
         const http::ParsedUrl& upstream);
-    [[nodiscard]] http::HttpResponse export_request_zip(std::string_view request_id);
-    [[nodiscard]] http::HttpResponse cancel_request(std::string_view request_id, std::string_view reason);
+    [[nodiscard]] http::HttpResponse export_request_zip(
+        std::string_view request_id, const identity::ActorContext& actor = {});
+    [[nodiscard]] http::HttpResponse cancel_request(
+        std::string_view request_id,
+        std::string_view reason,
+        const identity::ActorContext& actor = {});
 
     // Stage C & D — External Response Reception, Validation, Rejection & Atomic Incorporation
     [[nodiscard]] http::HttpResponse receive_response(
         std::string_view request_id,
         std::string_view body_json,
+        const identity::ActorContext& actor,
         upstream::UpstreamClient& upstream_client,
         const http::ParsedUrl& upstream);
     [[nodiscard]] http::HttpResponse reject_response(
         std::string_view request_id,
         std::string_view response_id,
-        std::string_view reason);
+        std::string_view reason,
+        const identity::ActorContext& actor = {});
     [[nodiscard]] http::HttpResponse incorporate_response(
         std::string_view request_id,
         std::string_view response_id,
         std::string_view authorized_by,
         std::string_view authorization_note,
         bool confirm,
+        const identity::ActorContext& actor,
         const std::filesystem::path& rrsk_bin,
         upstream::UpstreamClient& upstream_client,
         const http::ParsedUrl& upstream);

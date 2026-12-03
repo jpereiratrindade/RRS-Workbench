@@ -1,0 +1,32 @@
+#!/usr/bin/env sh
+set -eu
+
+SESSION_DIR="${XDG_RUNTIME_DIR:-$HOME/.local/state}/rrsw"
+if [ ! -d "$SESSION_DIR" ]; then
+    echo "Nenhuma sessao RRS-Workbench encontrada em $SESSION_DIR" >&2
+    exit 1
+fi
+
+LATEST_FILE=$(ls -t "$SESSION_DIR"/session*.json 2>/dev/null | head -n 1 || true)
+if [ -z "$LATEST_FILE" ] || [ ! -r "$LATEST_FILE" ]; then
+    echo "Nenhum arquivo de sessao legivel encontrado em $SESSION_DIR" >&2
+    exit 1
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+    LAUNCH_URL=$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1], encoding="utf-8")); print(d.get("launch_url",""))' "$LATEST_FILE")
+else
+    LAUNCH_URL=$(sed -n 's/.*"launch_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$LATEST_FILE" | head -n 1)
+fi
+
+if [ -z "$LAUNCH_URL" ]; then
+    echo "Arquivo de sessao invalido (launch_url ausente): $LATEST_FILE" >&2
+    exit 1
+fi
+
+if command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    echo "Abrindo RRS-Workbench para sessao OS atual..."
+    exec xdg-open "$LAUNCH_URL"
+else
+    echo "$LAUNCH_URL"
+fi

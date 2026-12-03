@@ -289,7 +289,16 @@ std::expected<HttpRequest, std::pair<int, std::string>> read_http_request(
         if (const auto colon = line.find(':'); colon != std::string_view::npos) {
             auto key = to_lower_ascii(line.substr(0, colon));
             auto val = trim_ows(line.substr(colon + 1));
-            req.headers.insert_or_assign(std::move(key), std::string(val));
+            if (key == "cookie") {
+                if (auto existing = req.headers.find(key); existing != req.headers.end() && !existing->second.empty()) {
+                    existing->second.append("; ");
+                    existing->second.append(val);
+                } else {
+                    req.headers.insert_or_assign(std::move(key), std::string(val));
+                }
+            } else {
+                req.headers.insert_or_assign(std::move(key), std::string(val));
+            }
         }
         if (next_crlf == std::string_view::npos) break;
         line_start = next_crlf + 2;

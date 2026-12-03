@@ -10,6 +10,14 @@
     "#a84a64",
   ];
 
+  function getDefaultActor(info) {
+    return info?.os_identity?.canonical_actor || "";
+  }
+
+  function isIdentityEnforced(info) {
+    return info?.identity_mode === "os-enforced" && Boolean(getDefaultActor(info));
+  }
+
   function el(tag, attrs = {}, children = []) {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
@@ -1666,9 +1674,14 @@
         );
       }
 
+      const defaultActor = getDefaultActor(info);
+      const enforced = isIdentityEnforced(info);
       const authByInput = el("input", {
         type: "text",
         placeholder: "Nome ou identificador de quem autoriza",
+        value: defaultActor,
+        readonly: enforced,
+        className: enforced ? "input-locked" : "",
         required: true,
       });
       const authNoteInput = el("input", {
@@ -1708,7 +1721,10 @@
             textContent:
               "A elaboração original (elaborated_by, método, citações e arquivo original.json) será preservada integralmente; somente a proveniência de autorização será preenchida antes da execução atômica via rrsk exec + SpaceBundle.",
           }),
-          el("label", { className: "kv-key", textContent: "Autorizado por (obrigatório)" }),
+          el("label", {
+            className: "kv-key",
+            textContent: enforced ? "Autorizado por (Login do OS)" : "Autorizado por (obrigatório)",
+          }),
           authByInput,
           el("label", { className: "kv-key", textContent: "Nota de autorização (opcional)" }),
           authNoteInput,
@@ -1748,10 +1764,14 @@
       accept: ".txt,text/plain",
       multiple: true,
     });
+    const defaultActor = getDefaultActor(info);
+    const enforced = isIdentityEnforced(info);
     const regByInput = el("input", {
       type: "text",
-      placeholder: "Agente responsável (obrigatório)",
-      value: uiState.archiveRegisteredBy || "",
+      placeholder: enforced ? "Agente responsável (Login do OS)" : "Agente responsável (obrigatório)",
+      value: enforced ? defaultActor : uiState.archiveRegisteredBy || defaultActor || "",
+      readonly: enforced,
+      className: enforced ? "input-locked" : "",
       required: true,
     });
     const projectInput = el("input", {
@@ -2266,9 +2286,14 @@
           );
 
           if (resp.status === "ready_for_review" || resp.status === "incorporation_failed") {
+            const defaultActor = getDefaultActor(info);
+            const enforced = isIdentityEnforced(info);
             const authByInput = el("input", {
               type: "text",
               placeholder: "Autorizado por (nome/identificador humano)",
+              value: defaultActor,
+              readonly: enforced,
+              className: enforced ? "input-locked" : "",
               required: true,
             });
             const noteInput = el("input", {
@@ -2310,7 +2335,12 @@
                   },
                 },
                 [
-                  el("label", { className: "kv-key", textContent: "Autorizado por (distinto de validação científica)" }),
+                  el("label", {
+                    className: "kv-key",
+                    textContent: enforced
+                      ? "Autorizado por (Login do OS · distinto de validação científica)"
+                      : "Autorizado por (distinto de validação científica)",
+                  }),
                   authByInput,
                   noteInput,
                   el("label", { className: "auth-checkbox" }, [

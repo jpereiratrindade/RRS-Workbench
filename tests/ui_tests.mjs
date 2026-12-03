@@ -242,6 +242,9 @@ function createFakeEnv(fetchImpl, opts = {}) {
   // Build required DOM nodes expected by app.js
   makeEl("span", "conn-badge");
   makeEl("span", "conn-text");
+  makeEl("div", "os-identity-row");
+  makeEl("span", "os-identity-badge");
+  makeEl("span", "os-identity-text");
   makeEl("form", "upstream-form");
   makeEl("input", "upstream-input");
   makeEl("span", "adapter-mode");
@@ -1306,4 +1309,174 @@ test("auto-opens Bancada Investigativa on boot when analysis space exists and su
   assertSideBtn.click();
   assert.equal(byId.get("workbench-shell").classList.contains("bancada-mode"), true);
   assert.match(byId.get("main-stage").textContent, /Transição produtiva em curso/);
+});
+
+test("renders top-left OS logged badge below Conectado and locks actor fields in os-enforced mode", async () => {
+  const osIdentity = {
+    uid: 1000,
+    username: "maria",
+    display_name: "Maria Silva",
+    hostname: "estacao01",
+    account: "maria@estacao01",
+    canonical_actor: "Maria Silva (maria@estacao01)",
+    source: "os_process_uid",
+  };
+  let createdReqPayload = null;
+
+  const fetchImpl = async (url, opts = {}) => {
+    if (url === "/workbench/info") {
+      return jsonResp(200, {
+        ok: true,
+        version: "0.1.0",
+        mode: "read+ingest",
+        allow_ingest: true,
+        ingest_ready: true,
+        identity_mode: "os-enforced",
+        session_auth_required: true,
+        os_identity: osIdentity,
+        upstream_url: "http://127.0.0.1:8099",
+      });
+    }
+    if (url === "/api/health") return jsonResp(200, { contract: "rrsk/0.1", ok: true });
+    if (url === "/api/v0.1/spaces") return jsonResp(200, { ok: true, result: { spaces: [] } });
+    if (url === "/workbench/ingest/proposals") return jsonResp(200, { ok: true, proposals: [] });
+    if (url === "/workbench/transcripts") {
+      return jsonResp(200, {
+        ok: true,
+        transcripts: [
+          {
+            record_id: "tr-os-1",
+            space_id: "tr_tr-os-1",
+            state_id: "tr_tr-os-1@r1",
+            original_filename: "relato_os.txt",
+            sha256: "e".repeat(64),
+            size_bytes: 120,
+            registered_by: osIdentity.canonical_actor,
+            usage_authorization: "authorized_for_analysis",
+          },
+        ],
+        analyses: [],
+      });
+    }
+    if (url === "/workbench/requests" && (!opts.method || opts.method === "GET")) {
+      return jsonResp(200, { ok: true, requests: [] });
+    }
+    if (url === "/workbench/requests" && opts.method === "POST") {
+      createdReqPayload = JSON.parse(opts.body);
+      return jsonResp(201, {
+        ok: true,
+        request: {
+          request_id: "req-os-001",
+          mode: "collective",
+          status: "prepared",
+          requested_by: createdReqPayload.requested_by,
+          sources: [{ record_id: "tr-os-1" }],
+          prior_analyses: [],
+        },
+      });
+    }
+    if (url === "/workbench/requests/req-os-001") {
+      return jsonResp(200, {
+        ok: true,
+        request: { request_id: "req-os-001", mode: "collective", status: "prepared", requested_by: osIdentity.canonical_actor, sources: [{ record_id: "tr-os-1" }], prior_analyses: [] },
+        responses: [],
+        manifest: {},
+      });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const { doc, byId } = createFakeEnv(fetchImpl);
+  await flushMicrotasks();
+
+  // Top-left OS logged badge visible directly under Conectado
+  assert.equal(byId.get("conn-text").textContent, "Conectado");
+  assert.equal(byId.get("os-identity-row").hidden, false);
+  assert.equal(byId.get("os-identity-badge").className, "status-pill status-logged");
+  assert.equal(byId.get("os-identity-text").textContent, "Logado · maria");
+  assert.match(byId.get("os-identity-badge").title, /Maria Silva \(maria@estacao01\)/);
+
+  // Archive registered_by input is pre-filled and locked (readonly)
+  const archiveTab = doc.querySelectorAll(".tab-btn").find((b) => b.dataset.tab === "archive");
+  archiveTab.click();
+  await flushMicrotasks();
+  const stageInputs = byId.get("main-stage").querySelectorAll("input");
+  const regInput = stageInputs.find((i) => i.value === osIdentity.canonical_actor);
+  assert.ok(regInput, "registered_by pre-filled with OS canonical_actor");
+  assert.equal(regInput.getAttribute("readonly"), "");
+
+  // Open request composer -> requested_by pre-filled and locked
+  const analyzeBtn = byId
+    .get("main-stage")
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "Analisar acervo");
+  analyzeBtn.click();
+  const modalReqInput = byId
+    .get("modal-body")
+    .querySelectorAll("input")
+    .find((i) => i.value === osIdentity.canonical_actor);
+  assert.ok(modalReqInput, "requested_by pre-filled with OS canonical_actor");
+  assert.equal(modalReqInput.getAttribute("readonly"), "");
+
+  const freezeBtn = byId
+    .get("modal-body")
+    .querySelectorAll("button")
+    .find((b) => b.textContent === "Congelar solicitação");
+  freezeBtn.click();
+  await flushMicrotasks();
+  assert.equal(createdReqPayload.requested_by, osIdentity.canonical_actor);
+});
+
+test("handles 401 SESSION_AUTH_REQUIRED with OS token unlock form", async () => {
+  let authed = false;
+  const osIdentity = {
+    uid: 1000,
+    username: "maria",
+    hostname: "estacao01",
+    account: "maria@estacao01",
+    canonical_actor: "maria@estacao01",
+  };
+
+  const fetchImpl = async (url, opts = {}) => {
+    if (url === "/workbench/session" && (!opts.method || opts.method === "GET")) {
+      return jsonResp(200, { ok: true, authenticated: authed, session_required: true, identity_mode: "os-enforced", os_identity: osIdentity });
+    }
+    if (url === "/workbench/session" && opts.method === "POST") {
+      const body = JSON.parse(opts.body);
+      if (body.token === "valid-session-token-1234") {
+        authed = true;
+        return jsonResp(200, { ok: true, authenticated: true, os_identity: osIdentity });
+      }
+      return jsonResp(401, { ok: false, error: { code: "INVALID_SESSION_TOKEN", message: "Token inválido" } });
+    }
+    if (!authed) {
+      return jsonResp(401, { ok: false, error: { code: "SESSION_AUTH_REQUIRED", message: "Sessão OS requerida" } });
+    }
+    if (url === "/workbench/info") {
+      return jsonResp(200, { ok: true, version: "0.1.0", mode: "read-only", identity_mode: "os-enforced", session_auth_required: true, os_identity: osIdentity, upstream_url: "http://127.0.0.1:8099" });
+    }
+    if (url === "/api/health") return jsonResp(200, { contract: "rrsk/0.1", ok: true });
+    if (url === "/api/v0.1/spaces") return jsonResp(200, { ok: true, result: { spaces: [] } });
+    if (url === "/workbench/ingest/proposals") return jsonResp(200, { ok: true, proposals: [] });
+    if (url === "/workbench/transcripts") return jsonResp(200, { ok: true, transcripts: [], analyses: [] });
+    if (url === "/workbench/requests") return jsonResp(200, { ok: true, requests: [] });
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const { byId } = createFakeEnv(fetchImpl);
+  await flushMicrotasks();
+
+  assert.equal(byId.get("os-identity-row").hidden, false);
+  assert.equal(byId.get("os-identity-text").textContent, "Não autenticado");
+  assert.match(byId.get("main-stage").textContent, /Sessão OS protegida por token/);
+
+  const form = byId.get("main-stage").querySelectorAll("form")[0];
+  const tokInput = form.querySelectorAll("input")[0];
+  tokInput.value = "valid-session-token-1234";
+  form.dispatch("submit");
+  await flushMicrotasks();
+
+  assert.equal(authed, true);
+  assert.equal(byId.get("conn-text").textContent, "Conectado");
+  assert.equal(byId.get("os-identity-text").textContent, "Logado · maria");
 });

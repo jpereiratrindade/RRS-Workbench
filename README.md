@@ -55,23 +55,31 @@ Para habilitar importação portátil de `SpaceBundle` (`read+import`), adicione
 ./build/rrsw --host 127.0.0.1 --port 8090 --upstream http://127.0.0.1:8099 --allow-ingest
 ```
 
-3. Abra `http://127.0.0.1:8090` no navegador.
+3. Abra no navegador a URL autenticada exibida na saída do `rrsw` (`http://127.0.0.1:8090/?token=...`) ou execute `./deploy/rrsw-open`. O Workbench exibirá o estado **Logado · `<usuário>`** diretamente abaixo de **Conectado** no topo esquerdo.
 
 ## Opções da CLI (`rrsw`)
 
 - `--host <ip>`: endereço de escuta local (padrão `127.0.0.1`)
-- `--port <porta>`: porta HTTP do Workbench (padrão `8090`)
+- `--port <porta>`: porta HTTP do Workbench (padrão `8090`; use `0` para porta efêmera em hosts multiusuário)
 - `--upstream <url>`: URL da REST API do `RRS-K` (padrão `http://127.0.0.1:8080`)
 - `--web-dir <caminho>`: diretório de arquivos estáticos (padrão `web/` do repositório)
 - `--ingest-dir <caminho>`: diretório para preservação de propostas externas recebidas (padrão `~/.local/share/rrsw/ingest`)
 - `--rrsk-bin <caminho>`: executável `rrsk` usado para staging atômico com `rrsk exec` (autodetectado no `PATH` ou `~/.local/bin/rrsk`)
 - `--max-body-mb <N>`: limite de corpo HTTP em MiB, de `1` a `512` (padrão `16`)
+- `--identity-mode <modo>`: vínculo com a identidade do OS (`os-enforced`, padrão, trava e valida atores contra o usuário do processo via `geteuid()`/`getpwuid_r()`; `os-default` apenas pré-preenche e carimba metadados `os_*`)
+- `--session-token <token>`: define explicitamente o token de sessão OS (`>= 16` caracteres)
+- `--no-session-token`: desabilita a proteção por token de sessão local (não recomendado em máquinas compartilhadas)
+- `--session-file <caminho>`: arquivo `0600` onde a URL autenticada e o token são gravados (padrão `$XDG_RUNTIME_DIR/rrsw/session-<porta>.json`)
 - `--allow-import`: habilita `POST /api/v0.1/bundles/import` sobre o modo de leitura (`read+import`)
 - `--allow-ingest`: habilita autorização e incorporação atômica de propostas externas (`read+ingest`)
 - `--allow-mutations`: habilita encaminhamento de todas as operações mutantes em `/api/*` (`read-write`)
 - `--allow-remote-bind`: permite vincular `--host` fora de loopback (não recomendado sem proxy autenticado e TLS)
 - `--allow-remote-upstream`: permite apontar `--upstream` ou `/workbench/upstream` para hosts não-loopback
 - `--version`, `--help`
+
+### Operação por login do OS (estações individuais ou hosts multiusuário)
+
+Para uso contínuo em cada login Linux sem serviço global compartilhado, instale `deploy/systemd/rrsw-user.service` (`systemctl --user enable --now rrsw-user`) e abra a sessão ativa com `deploy/rrsw-open`.
 
 ## Recepção de Elaborações Externas vs Importação de `SpaceBundle`
 
@@ -87,6 +95,7 @@ Para habilitar importação portátil de `SpaceBundle` (`read+import`), adicione
 
 - **Modo `read-only` por padrão:** qualquer operação mutante (inclusive `bundles/import`) é bloqueada com `405`, salvo habilitação explícita por `--allow-import` ou `--allow-mutations` e confirmação explícita na interface antes de importar.
 - **Validação prévia de contrato no `/workbench/upstream`:** o destino candidato é sondado em `GET /health` exigindo HTTP `200` e `"contract":"rrsk/0.1"` + `"ok":true` antes de substituir o upstream ativo.
+- **Identidade do OS, Isolamento de Sessão e Auditoria:** o `rrsw` resolve a identidade real do processo (`geteuid()` + `getpwuid_r()` + `gethostname()`), protege `/workbench/*` e `/api/*` por token aleatório de 256 bits gravado em arquivo `0600` (`$XDG_RUNTIME_DIR/rrsw/session-*.json`, cookie `HttpOnly; SameSite=Strict` ou `Authorization: Bearer`), impõe correspondência de identidade no modo `os-enforced` (`403 IDENTITY_MISMATCH`), carimba metadados `os_*` imutáveis pelo cliente na proveniência do `RRS-K` e mantém trilha local de auditoria em `<ingest_dir>/audit.jsonl` (`GET /workbench/audit`).
 - **Proteção contra CSRF local:** requisições mutantes validam `Sec-Fetch-Site`, `Origin` vs `Host` e `Content-Type: application/json`, além de cabeçalhos `CSP`, `X-Content-Type-Options: nosniff` e `Referrer-Policy: no-referrer`.
 
 ## Perspectivas Disponíveis na v0.1.0

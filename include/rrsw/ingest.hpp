@@ -1,6 +1,7 @@
 #pragma once
 
 #include "rrsw/http.hpp"
+#include "rrsw/identity.hpp"
 #include "rrsw/json.hpp"
 #include "rrsw/upstream.hpp"
 
@@ -27,13 +28,16 @@ public:
 
     [[nodiscard]] http::HttpResponse list_proposals() const;
     [[nodiscard]] http::HttpResponse stage_proposal(
-        std::string_view filename, std::string_view raw_json);
+        std::string_view filename,
+        std::string_view raw_json,
+        const identity::ActorContext& actor = {});
     [[nodiscard]] http::HttpResponse get_proposal(std::string_view proposal_id) const;
     [[nodiscard]] http::HttpResponse incorporate_proposal(
         std::string_view proposal_id,
         std::string_view authorized_by,
         std::string_view authorization_note,
         bool confirm,
+        const identity::ActorContext& actor,
         const std::filesystem::path& rrsk_bin,
         upstream::UpstreamClient& upstream_client,
         const http::ParsedUrl& upstream);

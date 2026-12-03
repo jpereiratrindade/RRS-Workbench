@@ -65,6 +65,7 @@ Por padrão, o adaptador `rrsw` opera em modo estritamente **`read-only`**:
 - Demais operações mutantes (`POST`, `PUT`, `PATCH`, `DELETE` sob `/api/*`) exigem `--allow-mutations` (modo `read-write`).
 - Aceita troca dinâmica da instância `RRS-K` conectada via `POST /workbench/upstream` (restrita a endereços *loopback* `127.0.0.1` / `localhost`, salvo `--allow-remote-upstream`), somente após sondar `GET /health` e confirmar `"contract":"rrsk/0.1"` e `"ok":true`.
 - Requisições mutantes validam `Sec-Fetch-Site`, `Origin` vs `Host` e `Content-Type: application/json`, e o servidor impõe `--allow-remote-bind` para escuta fora de *loopback*.
+- **Identidade de Sessão do OS (`rrsw::identity`) e Isolamento Multiusuário:** sem introduzir banco de usuários ou senhas próprias, o `rrsw` resolve `geteuid()`, `getpwuid_r()` e `gethostname()`, gera um token efêmero de 256 bits gravado com permissão `0600` em `$XDG_RUNTIME_DIR/rrsw/session-<porta>.json` (autenticação via `/?token=...` -> cookie `HttpOnly; SameSite=Strict`, `Authorization: Bearer` ou `X-RRSW-Token`), vincula atores operacionais (`--identity-mode os-enforced`, com `403 IDENTITY_MISMATCH` em divergências), carimba metadados `os_user`, `os_uid`, `os_host`, `os_account`, `identity_mode` e `session_auth` nas operações `rrsk/0.1` e registra mutações locais em `<ingest_dir>/audit.jsonl` (`GET /workbench/audit`). Na interface, o estado autenticado aparece no topo esquerdo logo abaixo de **Conectado** (`Logado · <usuário>`).
 
 ## 4.1 Recepção de Elaborações Externas e Incorporação Atômica
 

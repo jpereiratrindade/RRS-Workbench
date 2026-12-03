@@ -1,3 +1,6 @@
+# Nota: este unit global executa o rrsw sob um unico UID de daemon (multi-user.target).
+# Para atribuicao profissional ao login do OS em hosts individuais ou com multiplos usuarios,
+# prefira o unit por usuario: deploy/systemd/rrsw-user.service (systemctl --user).
 [Unit]
 Description=RRS-Workbench — Interface visual e proxy local para o RRS-K
 After=network.target rrsk.service

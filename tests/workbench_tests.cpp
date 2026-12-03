@@ -1,4 +1,5 @@
 #include "rrsw/http.hpp"
+#include "rrsw/identity.hpp"
 #include "rrsw/ingest.hpp"
 #include "rrsw/json.hpp"
 #include "rrsw/process.hpp"
@@ -11,6 +12,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdlib>
@@ -154,6 +156,10 @@ void test_router_modes_upstream_probe_and_security() {
         .ingest_dir = {},
         .rrsk_bin = {},
         .version = "0.1.0",
+        .os_identity = rrsw::identity::detect_os_identity(),
+        .identity_mode = rrsw::identity::IdentityMode::OsEnforced,
+        .session_token = {},
+        .session_file = {},
     };
 
     rrsw::server::WorkbenchRouter router(cfg, mock);
@@ -351,6 +357,10 @@ void test_tcp_loopback_concurrency_and_body_limit() {
         .ingest_dir = {},
         .rrsk_bin = {},
         .version = "0.1.0",
+        .os_identity = rrsw::identity::detect_os_identity(),
+        .identity_mode = rrsw::identity::IdentityMode::OsEnforced,
+        .session_token = {},
+        .session_file = {},
     };
     rrsw::server::WorkbenchServer server(cfg, std::make_shared<rrsw::upstream::TcpUpstreamClient>(256));
     const auto wb_port = server.start("127.0.0.1", 0);
@@ -464,6 +474,10 @@ void test_sha256_json_and_ingest_analysis() {
         .ingest_dir = tmp_ingest,
         .rrsk_bin = {},
         .version = "0.1.0",
+        .os_identity = rrsw::identity::detect_os_identity(),
+        .identity_mode = rrsw::identity::IdentityMode::OsDefault,
+        .session_token = {},
+        .session_file = {},
     };
     rrsw::server::WorkbenchRouter router(cfg, mock);
 
@@ -695,6 +709,175 @@ void test_process_zip_utf8_and_analysis_validation() {
     require(comp_analysis.get_bool("conforming") == true, "compose_spaces proposal accepted cleanly");
 }
 
+void test_os_identity_and_session_token() {
+    const auto id = rrsw::identity::detect_os_identity();
+    require(!id.username.empty(), "os identity username populated");
+    require(!id.hostname.empty(), "os identity hostname populated");
+    require(id.account == std::format("{}@{}", id.username, id.hostname), "account formatted as user@host");
+    require(!id.canonical_actor.empty(), "canonical_actor populated");
+    require(id.source == "os_process_uid", "identity source is os_process_uid");
+    require(id.matches_declared_actor(id.username), "matches username");
+    require(id.matches_declared_actor(id.account), "matches user@host");
+    require(id.matches_declared_actor(id.canonical_actor), "matches canonical_actor");
+    require(!id.matches_declared_actor("outro_usuario_falso"), "rejects foreign actor");
+
+    require(rrsw::identity::constant_time_equals("secret-abc", "secret-abc"), "constant_time_equals equal");
+    require(!rrsw::identity::constant_time_equals("secret-abc", "secret-abd"), "constant_time_equals diff");
+    require(!rrsw::identity::constant_time_equals("secret-abc", "secret-ab"), "constant_time_equals length");
+
+    const auto tok1 = rrsw::identity::generate_session_token();
+    const auto tok2 = rrsw::identity::generate_session_token();
+    require(tok1.has_value() && tok1->size() == 64, "token1 is 64 hex chars");
+    require(tok2.has_value() && tok2->size() == 64 && *tok1 != *tok2, "tokens are unique");
+
+    const auto tmp_sess_dir = std::filesystem::temp_directory_path() / "rrsw-unit-session";
+    std::filesystem::remove_all(tmp_sess_dir);
+    const auto sess_path = tmp_sess_dir / "session.json";
+    {
+        auto guard = rrsw::identity::SessionFileGuard::create(sess_path, id, "127.0.0.1", 8090, *tok1);
+        require(guard.has_value(), "SessionFileGuard created session file");
+        struct stat st {};
+        require(::stat(sess_path.c_str(), &st) == 0, "session file exists on disk");
+        require((st.st_mode & 0777) == 0600, "session file has strict 0600 permissions");
+    }
+    require(!std::filesystem::exists(sess_path), "SessionFileGuard cleans up session file on destruction");
+    std::filesystem::remove_all(tmp_sess_dir);
+}
+
+void test_session_auth_and_identity_enforcement() {
+    const auto tmp_ingest = std::filesystem::temp_directory_path() / "rrsw-unit-auth-ingest";
+    std::filesystem::remove_all(tmp_ingest);
+
+    auto mock = std::make_shared<MockUpstreamClient>();
+    const auto os_id = rrsw::identity::detect_os_identity();
+    const std::string tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    rrsw::server::ServerConfig cfg{
+        .web_dir = std::filesystem::path(RRSW_WEB_DIR),
+        .upstream = rrsw::http::parse_http_url("http://127.0.0.1:8080").value(),
+        .allow_import = true,
+        .allow_ingest = true,
+        .allow_mutations = false,
+        .allow_remote_upstream = false,
+        .max_body_bytes = rrsw::http::kDefaultMaxHttpBodyBytes,
+        .ingest_dir = tmp_ingest,
+        .rrsk_bin = {},
+        .version = "0.1.0",
+        .os_identity = os_id,
+        .identity_mode = rrsw::identity::IdentityMode::OsEnforced,
+        .session_token = tok,
+        .session_file = {},
+    };
+    rrsw::server::WorkbenchRouter router(cfg, mock);
+
+    // 1) Unauthenticated requests to /workbench/info and /api/* return 401 SESSION_AUTH_REQUIRED
+    auto unauth_info = router.handle(rrsw::http::HttpRequest{"GET", "/workbench/info", {}, ""});
+    require(unauth_info.status == 401 && unauth_info.body.find("SESSION_AUTH_REQUIRED") != std::string::npos,
+            "unauthenticated /workbench/info rejected with 401");
+    auto unauth_api = router.handle(rrsw::http::HttpRequest{"GET", "/api/v0.1/spaces", {}, ""});
+    require(unauth_api.status == 401, "unauthenticated /api/* rejected with 401");
+
+    // 2) GET /workbench/session returns 200 with authenticated=false
+    auto sess_get = router.handle(rrsw::http::HttpRequest{"GET", "/workbench/session", {}, ""});
+    require(sess_get.status == 200, "GET /workbench/session returns 200");
+    auto sess_json = rrsw::json::parse(sess_get.body);
+    require(sess_json.has_value() && sess_json->get_bool("authenticated") == false &&
+                sess_json->get_bool("session_required") == true,
+            "session status reports unauthenticated and required");
+
+    // 3) GET /?token=... bootstrap (bad -> 401, good -> 303 + Set-Cookie)
+    auto bad_boot = router.handle(rrsw::http::HttpRequest{"GET", "/?token=wrong", {}, ""});
+    require(bad_boot.status == 401, "bad bootstrap token returns 401");
+    auto good_boot = router.handle(rrsw::http::HttpRequest{"GET", "/?token=" + tok, {}, ""});
+    require(good_boot.status == 303, "valid bootstrap token returns 303");
+    require(good_boot.headers.at("Location") == "/", "bootstrap redirects to /");
+    const auto set_cookie = good_boot.headers.at("Set-Cookie");
+    require(set_cookie.find("rrsw_session=" + tok) != std::string::npos &&
+                set_cookie.find("HttpOnly") != std::string::npos &&
+                set_cookie.find("SameSite=Strict") != std::string::npos,
+            "bootstrap sets HttpOnly SameSite=Strict cookie");
+
+    // 4) Cookie, Bearer, and X-RRSW-Token all authenticate /workbench/info
+    auto cookie_info = router.handle(rrsw::http::HttpRequest{
+        "GET", "/workbench/info", {{"cookie", "other=1; rrsw_session=" + tok}}, ""});
+    require(cookie_info.status == 200, "cookie authenticates /workbench/info");
+    auto info_parsed = rrsw::json::parse(cookie_info.body);
+    require(info_parsed.has_value() &&
+                info_parsed->get_string("identity_mode") == "os-enforced" &&
+                info_parsed->get_bool("session_auth_required") == true &&
+                info_parsed->find("os_identity")->get_string("account") == os_id.account,
+            "info exposes os_identity and mode");
+
+    auto bearer_info = router.handle(rrsw::http::HttpRequest{
+        "GET", "/workbench/info", {{"authorization", "Bearer " + tok}}, ""});
+    require(bearer_info.status == 200, "Bearer token authenticates /workbench/info");
+
+    auto hdr_info = router.handle(rrsw::http::HttpRequest{
+        "GET", "/workbench/info", {{"x-rrsw-token", tok}}, ""});
+    require(hdr_info.status == 200, "X-RRSW-Token authenticates /workbench/info");
+
+    // 5) POST /workbench/session + logout
+    auto post_sess_ok = router.handle(rrsw::http::HttpRequest{
+        "POST", "/workbench/session", {{"content-type", "application/json"}},
+        std::format("{{\"token\":\"{}\"}}", tok)});
+    require(post_sess_ok.status == 200 && post_sess_ok.headers.contains("Set-Cookie"),
+            "POST /workbench/session sets cookie");
+    auto post_logout = router.handle(rrsw::http::HttpRequest{
+        "POST", "/workbench/session/logout", {}, ""});
+    require(post_logout.status == 200 &&
+                post_logout.headers.at("Set-Cookie").find("Max-Age=0") != std::string::npos,
+            "logout clears cookie");
+
+    // 6) In os-enforced mode, spoofed actor names are rejected with 403 IDENTITY_MISMATCH
+    std::ifstream prop_ifs(std::filesystem::path(RRSW_FIXTURES_DIR) / "rrsw-ingest-experimental-001.json");
+    std::string prop_raw((std::istreambuf_iterator<char>(prop_ifs)), std::istreambuf_iterator<char>());
+    rrsw::json::Object st_body;
+    st_body.emplace("filename", "p.json");
+    st_body.emplace("raw_json", prop_raw);
+    auto staged = router.handle(rrsw::http::HttpRequest{
+        "POST", "/workbench/ingest/proposals",
+        {{"content-type", "application/json"}, {"x-rrsw-token", tok}},
+        rrsw::json::dump(rrsw::json::Value{std::move(st_body)}, false)});
+    require(staged.status == 201, "authenticated staging returns 201");
+    const auto pid = std::string(rrsw::json::parse(staged.body)->find("proposal")->get_string("proposal_id").value_or(""));
+
+    auto spoof_inc = router.handle(rrsw::http::HttpRequest{
+        "POST", std::format("/workbench/ingest/proposals/{}/incorporate", pid),
+        {{"content-type", "application/json"}, {"x-rrsw-token", tok}},
+        "{\"authorized_by\":\"Impostor\",\"confirm\":true}"});
+    require(spoof_inc.status == 403 && spoof_inc.body.find("IDENTITY_MISMATCH") != std::string::npos,
+            "spoofed authorized_by rejected with 403 IDENTITY_MISMATCH");
+
+    // Empty authorized_by resolves to OS canonical_actor and proceeds past identity check (hits 503 missing rrsk_bin)
+    auto os_inc = router.handle(rrsw::http::HttpRequest{
+        "POST", std::format("/workbench/ingest/proposals/{}/incorporate", pid),
+        {{"content-type", "application/json"}, {"x-rrsw-token", tok}},
+        "{\"authorized_by\":\"\",\"confirm\":true}"});
+    require(os_inc.status == 503, "empty authorized_by resolved to OS identity in os-enforced mode");
+
+    // 7) Spoofed requested_by in create_request returns 403 IDENTITY_MISMATCH
+    auto spoof_req = router.handle(rrsw::http::HttpRequest{
+        "POST", "/workbench/requests",
+        {{"content-type", "application/json"}, {"x-rrsw-token", tok}},
+        "{\"mode\":\"individual\",\"objective\":\"Obj\",\"requested_by\":\"Outra Pessoa\",\"record_ids\":[\"tr-1\"]}"});
+    require(spoof_req.status == 403 && spoof_req.body.find("IDENTITY_MISMATCH") != std::string::npos,
+            "spoofed requested_by rejected with 403 IDENTITY_MISMATCH");
+
+    // 8) Audit trail records authenticated mutations and is readable via GET /workbench/audit
+    auto audit_resp = router.handle(rrsw::http::HttpRequest{
+        "GET", "/workbench/audit", {{"x-rrsw-token", tok}}, ""});
+    require(audit_resp.status == 200, "GET /workbench/audit returns 200");
+    auto audit_json = rrsw::json::parse(audit_resp.body);
+    require(audit_json.has_value() && audit_json->find("events")->as_array()->size() >= 4,
+            "audit trail recorded mutating requests");
+    const auto& latest_ev = audit_json->find("events")->as_array()->front();
+    require(latest_ev.get_string("os_account") == os_id.account &&
+                latest_ev.get_string("identity_mode") == "os-enforced",
+            "audit event carries verified os_account and identity_mode");
+
+    std::filesystem::remove_all(tmp_ingest);
+}
+
 }  // namespace
 
 int main() {
@@ -704,6 +887,8 @@ int main() {
     test_tcp_loopback_concurrency_and_body_limit();
     test_sha256_json_and_ingest_analysis();
     test_process_zip_utf8_and_analysis_validation();
+    test_os_identity_and_session_token();
+    test_session_auth_and_identity_enforcement();
     std::cout << "All rrsw_tests passed.\n";
     return 0;
 }
